@@ -1,0 +1,13 @@
+{
+  "_note": "FAKE ClickUp data. Every person and company is made up.",
+  "tasks": [
+    {"id": "t1", "name": "Follow up Acme Cloud", "list": "Outbound", "assignees": ["priya@facets.example"], "description": "Main contact asha.rao@example.com, wants a demo in January."},
+    {"id": "t2", "name": "Prepare Globex pilot", "list": "Pilots", "assignees": ["priya@facets.example", "asha.rao@example.com"], "description": "Pilot plan."},
+    {"id": "t3", "name": "Quarterly planning", "list": "Ops", "assignees": ["priya@facets.example"], "description": "No customer data here."}
+  ],
+  "comments": [
+    {"id": "c1", "task_id": "t2", "author": "asha.rao@example.com", "body": "Happy to join the pilot call."},
+    {"id": "c2", "task_id": "t1", "author": "priya@facets.example", "body": "Asha (asha.rao@example.com) prefers mornings."},
+    {"id": "c3", "task_id": "t3", "author": "priya@facets.example", "body": "Planning is on track."}
+  ]
+}

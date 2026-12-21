@@ -1,0 +1,12 @@
+Message-ID: <m-001@example.com>
+From: Asha Rao <asha.rao@example.com>
+To: dpo@facets.cloud
+Subject: Please delete my personal data
+Authentication-Results: mx.google.com; dkim=pass header.d=example.com; spf=pass; dmarc=pass header.from=example.com
+
+Hello,
+
+I would like you to delete all personal data you hold about me, including from your sales tools.
+
+Thanks,
+Asha

@@ -1,0 +1,19 @@
+{
+  "_note": "FAKE data for demos. Every person and company here is made up.",
+  "contacts": [
+    {"id": "101", "email": "asha.rao@example.com", "firstname": "Asha", "lastname": "Rao", "jobtitle": "Head of Platform", "phone": "+91 98000 00101", "company": "Acme Cloud", "linkedin": "https://linkedin.com/in/asha-rao-fake", "outrider_buying_role": "decision_maker", "hs_email_optout": false},
+    {"id": "102", "email": "ben.cole@example.org", "firstname": "Ben", "lastname": "Cole", "jobtitle": "SRE Lead", "phone": "", "company": "Northwind", "linkedin": "", "outrider_buying_role": "champion", "hs_email_optout": true},
+    {"id": "103", "email": "chen.li@example.net", "firstname": "Chen", "lastname": "Li", "jobtitle": "CTO", "phone": "+1 415 555 0103", "company": "Globex", "linkedin": "https://linkedin.com/in/chen-li-fake", "outrider_buying_role": "decision_maker", "hs_email_optout": false},
+    {"id": "104", "email": "dina.shah@example.com", "firstname": "Dina", "lastname": "Shah", "jobtitle": "DevOps Engineer", "phone": "+91 98000 00104", "company": "Acme Cloud", "linkedin": "", "outrider_buying_role": "user", "hs_email_optout": false},
+    {"id": "105", "email": "eli.moss@example.io", "firstname": "Eli", "lastname": "Moss", "jobtitle": "VP Engineering", "phone": "", "company": "Initech", "linkedin": "https://linkedin.com/in/eli-moss-fake", "outrider_buying_role": "economic_buyer", "hs_email_optout": false}
+  ],
+  "calls": [
+    {"id": "c1", "contact_id": "101", "company": "Acme Cloud", "body": "Cold call, 4 min. Interested in a demo next month."},
+    {"id": "c2", "contact_id": "103", "company": "Globex", "body": "No answer, left voicemail."}
+  ],
+  "notes": [
+    {"id": "n1", "contact_id": "101", "company": "Acme Cloud", "body": "Reply from prospect: please send pricing."},
+    {"id": "n2", "contact_id": null, "company": "Acme Cloud", "body": "Account plan. Main contact asha.rao@example.com, backup dina.shah@example.com."},
+    {"id": "n3", "contact_id": "105", "company": "Initech", "body": "Asked to be contacted next quarter."}
+  ]
+}

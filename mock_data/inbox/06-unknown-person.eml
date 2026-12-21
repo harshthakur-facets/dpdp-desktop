@@ -1,0 +1,7 @@
+Message-ID: <m-006@example.com>
+From: Zed Nobody <zed@example.com>
+To: dpo@facets.cloud
+Subject: Delete my data
+Authentication-Results: mx.google.com; dkim=pass; spf=pass; dmarc=pass
+
+Please remove all my data from your systems.

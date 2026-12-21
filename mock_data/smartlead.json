@@ -1,0 +1,14 @@
+{
+  "_note": "FAKE Smartlead data. Every person and company is made up.",
+  "leads": [
+    {"id": "l1", "email": "asha.rao@example.com", "first_name": "Asha", "last_name": "Rao", "company": "Acme Cloud", "website": "acmecloud.example", "campaign": "Platform leaders Q4", "custom_fields": {"play_text": "Hi Asha, saw Acme is growing", "role": "decision_maker"}},
+    {"id": "l2", "email": "ben.cole@example.org", "first_name": "Ben", "last_name": "Cole", "company": "Northwind", "website": "northwind.example", "campaign": "SRE champions", "custom_fields": {}},
+    {"id": "l3", "email": "chen.li@example.net", "first_name": "Chen", "last_name": "Li", "company": "Globex", "website": "globex.example", "campaign": "Platform leaders Q4", "custom_fields": {"role": "decision_maker"}}
+  ],
+  "messages": [
+    {"id": "m1", "lead_id": "l1", "direction": "sent", "body": "Hi Asha, quick question about your platform team."},
+    {"id": "m2", "lead_id": "l1", "direction": "received", "body": "Not now, maybe next quarter."},
+    {"id": "m3", "lead_id": "l3", "direction": "sent", "body": "Hi Chen, saw Globex is hiring SREs."},
+    {"id": "m4", "lead_id": "l2", "direction": "received", "body": "Forwarding to my colleague asha.rao@example.com who owns this."}
+  ]
+}

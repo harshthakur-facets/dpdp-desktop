@@ -1,0 +1,7 @@
+Message-ID: <m-005@example.com>
+From: Dina Shah <dina.shah@example.com>
+To: dpo@facets.cloud
+Subject: What data do you have about me?
+Authentication-Results: mx.google.com; dkim=pass; spf=pass; dmarc=pass
+
+Hi, what data do you hold about me? I would like a copy of the information you have.

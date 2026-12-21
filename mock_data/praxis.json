@@ -1,0 +1,31 @@
+{
+  "_note": "FAKE Praxis (agent-factory) data. Field names follow the real stores; every person is made up.",
+  "users": [
+    {"_id": "u1", "email": "asha.rao@example.com", "name": "Asha Rao", "organization_id": "org-acme"},
+    {"_id": "u2", "email": "dina.shah@example.com", "name": "Dina Shah", "organization_id": "org-acme"}
+  ],
+  "organization_memberships": [
+    {"_id": "m1", "organization_id": "org-acme", "user_email": "asha.rao@example.com", "role": "member"},
+    {"_id": "m2", "organization_id": "org-acme", "user_email": "dina.shah@example.com", "role": "admin"}
+  ],
+  "sessions": [
+    {"session_id": "s-100", "user_info": {"email": "asha.rao@example.com"}, "title": "Debug ingress", "agent_name": "sre"},
+    {"session_id": "s-101", "user_info": {"email": "asha.rao@example.com"}, "title": "Cost report", "agent_name": "finops"},
+    {"session_id": "s-200", "user_info": {"email": "dina.shah@example.com"}, "title": "Helm upgrade", "agent_name": "sre"}
+  ],
+  "agent_memories": [
+    {"_id": "mem-1", "user_id": "asha.rao@example.com", "audience": "user", "title": "Prefers kubectl"},
+    {"_id": "mem-2", "user_id": null, "audience": "org", "title": "Team runbook"}
+  ],
+  "session_feedback": [
+    {"_id": "fb-1", "session_id": "s-100", "user_id": "asha.rao@example.com", "rating": 3}
+  ],
+  "artifacts": [
+    {"_id": "art-1", "session_id": "s-100", "name": "ingress-report.md", "content_ref": "gridfs-1"},
+    {"_id": "art-2", "session_id": "s-200", "name": "helm-notes.md", "content_ref": "gridfs-2"}
+  ],
+  "cli_gateway_audit": [
+    {"_id": "aud-1", "user_email": "asha.rao@example.com", "ts": "2026-06-01T10:00:00+00:00", "fn": "list_clusters", "http_status": 200},
+    {"_id": "aud-2", "user_email": "dina.shah@example.com", "ts": "2026-06-02T10:00:00+00:00", "fn": "get_logs", "http_status": 200}
+  ]
+}

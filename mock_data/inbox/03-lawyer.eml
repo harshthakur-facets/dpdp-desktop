@@ -1,0 +1,7 @@
+Message-ID: <m-003@example.net>
+From: Pat Lee <pat@lawfirm.example>
+To: dpo@facets.cloud
+Subject: Deletion request on behalf of my client
+Authentication-Results: mx.google.com; dkim=pass; spf=pass; dmarc=pass
+
+I act on behalf of Chen Li (chen.li@example.net). Please delete all data you hold about my client.

@@ -1,0 +1,7 @@
+Message-ID: <m-007@example.com>
+From: Eli Moss <eli.moss@example.io>
+To: dpo@facets.cloud
+Subject: Quick question
+Authentication-Results: mx.google.com; dkim=pass; spf=pass; dmarc=pass
+
+I got your email last week. Can we talk about it?

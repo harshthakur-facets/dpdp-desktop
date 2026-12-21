@@ -1,0 +1,7 @@
+Message-ID: <m-002@example.org>
+From: Ben Cole <ben.cole@example.org>
+To: dpo@facets.cloud
+Subject: Erase my data now
+Authentication-Results: mx.google.com; dkim=fail; spf=fail; dmarc=fail header.from=example.org
+
+Please erase everything about me. This is a request under the DPDP Act.

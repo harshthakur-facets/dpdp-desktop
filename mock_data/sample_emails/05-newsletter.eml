@@ -1,0 +1,7 @@
+Message-ID: <SAMPLE>
+Authentication-Results: mx.google.com; dkim=pass header.i=@vendor-news.com; spf=pass; dmarc=pass header.from=vendor-news.com
+From: Vendor News <news@vendor-news.com>
+To: dpo@facets.cloud
+Subject: December product roundup
+
+Our latest features are here. Read more on our blog.

@@ -1,0 +1,7 @@
+Message-ID: <SAMPLE>
+Authentication-Results: mx.google.com; dkim=fail header.i=@example.org; spf=softfail smtp.mailfrom=bounce@cheap-mailer.biz; dmarc=fail (p=QUARANTINE) header.from=example.org
+From: Ben Cole <ben.cole@example.org>
+To: dpo@facets.cloud
+Subject: Erase my account
+
+Please erase everything you have on me, today.
