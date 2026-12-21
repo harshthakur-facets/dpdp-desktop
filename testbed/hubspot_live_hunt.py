@@ -62,10 +62,11 @@ def main() -> None:
         missed = [k for k in case["must_find"] if k in ids and k not in got]
         wrong = [k for k in case["must_not"] if k in got]
         low_wrong = [k for k in case["low_only"] if k in got and got[k].confidence != "low"]
+        low_missing = [k for k in case["low_only"] if k in ids and k not in got]   # a weak match that should be shown as possible
         gaps_found = [k for k in case["known_gap"] if k in got]
         unknown = [k for k in got if k.startswith("?") or k not in
                    set(case["must_find"]) | set(case["low_only"]) | set(case["known_gap"])]
-        totals["missed"] += len(missed)
+        totals["missed"] += len(missed) + len(low_missing)
         totals["wrong"] += len(wrong) + len(low_wrong)
         totals["gaps_found"] += len(gaps_found)
         lines += [f"## {name}: {case['email']}", f"_{case['why']}_", "",
@@ -73,6 +74,7 @@ def main() -> None:
                   f"- missed (must find): {len(missed)} {missed[:12]}",
                   f"- wrongly matched decoys: {wrong}",
                   f"- should be low confidence but were high: {low_wrong}",
+                  f"- possible matches that should have been listed (unticked) but were not: {low_missing}",
                   f"- known gaps (not expected): found {gaps_found}, still missed "
                   f"{[k for k in case['known_gap'] if k not in got]}",
                   f"- unexpected extra findings: {unknown[:12]}", ""]

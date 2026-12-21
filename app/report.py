@@ -51,6 +51,13 @@ def build(conn, rid: int, today: date | None = None) -> dict:
         r["days_left"] = (date.fromisoformat(r["hold_until"]) - today).days if r["hold_until"] else None
     from app import ad_audiences
     tasks = [{k: t[k] for k in ("title", "in_source", "status", "done_by", "done_at", "note")} for t in ad_audiences.tasks(conn, rid)]
+    import json as _json
+    ev = conn.execute("SELECT detail FROM audit_events WHERE request_id = ? AND action = 'jump_ran' ORDER BY id DESC LIMIT 1",
+                      (rid,)).fetchone()
+    try:
+        search_notes = list(_json.loads(ev["detail"]).get("notes", [])) if ev and ev["detail"] else []
+    except ValueError:
+        search_notes = []
     suppression = conn.execute("SELECT COUNT(*) FROM suppression WHERE request_id = ?", (rid,)).fetchone()[0]
     return {
         "request": {"id": req["id"], "email": req["email"], "type": req["request_type"], "channel": req["channel"],
@@ -58,7 +65,7 @@ def build(conn, rid: int, today: date | None = None) -> dict:
                     "approved_by": req["approved_by"], "other_addresses": len(db.identifiers(req)) - 1,
                     "open_point": req["needs_attention"]},
         "found": len(rows), "counts": {k: len(v) for k, v in sections.items()}, "sections": sections,
-        "suppression_entries": suppression, "tasks": tasks,
+        "suppression_entries": suppression, "tasks": tasks, "search_notes": search_notes,
         "audit": [{"at": e["at"], "actor": e["actor"], "action": e["action"], "detail": e["detail"]} for e in events],
         "as_of": today.isoformat(),
     }
@@ -111,6 +118,8 @@ def to_markdown(rep: dict) -> str:
         out += ["## Planned, not acted on yet", "", _table(s["planned"], base + [("Plan", lambda r: r["plan"]), ("Class", lambda r: r["class"]),
                                           ("Would be held until", lambda r: r["hold_until"]), ("Matched on", lambda r: r["matched_on"]),
                                           ("Score", lambda r: r["score"]), ("How it was reached", lambda r: r["chain"])])]
+    if rep.get("search_notes"):
+        out += ["## What the search could not see", ""] + [f"- {n}" for n in rep["search_notes"]] + [""]
     out += ["## Steps taken (audit log)", "", _table(rep["audit"], [("When (UTC)", lambda e: e["at"]), ("Who", lambda e: e["actor"]),
                                                                   ("Action", lambda e: e["action"])])]
     out += ["Backups are not edited; they expire on their normal schedule, and any restore must replay erasures first. "

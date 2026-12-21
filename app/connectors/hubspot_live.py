@@ -33,7 +33,8 @@ from typing import Optional
 import httpx
 
 from app.connectors.base import Connector, Finding, fingerprint
-from app.matching import mentions, redact_text
+from app import settings
+from app.matching import _EMAIL_IN_TEXT, email_relation, extract_emails, mentions, redact_text, normalise, words
 
 BASE_URL = "https://api.hubapi.com"
 CONTACT_PROPS = ["email", "hs_additional_emails", "phone", "mobilephone", "firstname", "lastname", "jobtitle", "company",
@@ -43,7 +44,10 @@ SYSTEM_PROPS = {"lastmodifieddate", "erasure_desk_hold", "hs_object_id", "create
 # Free-text records that can quote the person while belonging to someone else (Outrider writes a prospect's reply into a
 # company note and an owner task). Searched by text; the person is cut out of them, the record stays.
 ORPHANED_BY_GDPR_DELETE = ("calls", "tasks")
-TEXT_FIELDS = {"note": ["hs_note_body"], "task": ["hs_task_body", "hs_task_subject"]}
+TEXT_FIELDS = {"note": ["hs_note_body"], "task": ["hs_task_body", "hs_task_subject"],
+               "call": ["hs_call_body", "hs_call_title"],
+               "meeting": ["hs_meeting_body", "hs_meeting_title", "hs_internal_meeting_notes"],
+               "email": ["hs_email_text", "hs_email_subject"]}
 # activity type (URL name) -> pointer name
 ACTIVITIES = {"calls": "call", "notes": "note", "emails": "email", "meetings": "meeting", "tasks": "task"}
 PLURAL = {v: k for k, v in ACTIVITIES.items()}
@@ -61,6 +65,52 @@ OPTOUT_TASK = "hubspot_optout"
 # Real HubSpot search can lag a write by a few seconds. Before the desk's re-check, the connector waits this long once.
 SEARCH_SETTLE_SECONDS = 5.0
 HOLD_PROPS = {"erasure_desk_hold", "erasure_desk_hold_until", "erasure_desk_email_hash"}
+
+
+_AT = r"\s*(?:@|[\[(<{]\s*at\s*[\])>}]|\bat\b)\s*"
+_DOT = r"(?:\.|\s*[\[(<{]\s*dot\s*[\])>}]\s*|\s+dot\s+)"
+
+
+def _obfuscated_pattern(email: str):
+    """priya.nair@example.com written as 'priya.nair at example dot com', 'priya [dot] nair (at) example [dot] com'.
+    Needs at least one word-spelled part (an 'at' or a 'dot'): a plain address is the exact case."""
+    local, _, domain = normalise(email).partition("@")
+    part = lambda x: _DOT.join(re.escape(t) for t in x.split("."))  # noqa: E731
+    return re.compile(r"(?<![\w.+-])" + part(local) + _AT + part(domain) + r"(?![\w-]|\.\w)", re.I)
+
+
+def obfuscated_in(text: str, email: str) -> bool:
+    plain = normalise(email)
+    return any(m.group(0).lower() != plain for m in _obfuscated_pattern(email).finditer(text or ""))
+
+
+def text_relation(text: str, email: str) -> Optional[str]:
+    """How an address in free text relates to the requester's: 'exact' (the whole address, nothing longer around it),
+    'variant' (the same mailbox with a +tag, or a Gmail dot form), 'spelled' (written out as 'x at y dot com'): both
+    probably the same person, a human decides. Otherwise None."""
+    if mentions(text, email):
+        return "exact"
+    if any(email_relation(t, email) for t in extract_emails(text)):
+        return "variant"
+    if obfuscated_in(text, email):
+        return "spelled"   # 'priya.nair at example dot com'
+    return None
+
+
+def redact_variants(text: str, email: str) -> str:
+    """Cuts every +tag or Gmail-dot form of the address, and every spelled-out form ('x at y dot com'), out of the text.
+    Whole addresses only."""
+    text = _EMAIL_IN_TEXT.sub(lambda m: "[redacted]" if email_relation(m.group(0), email) else m.group(0), text or "")
+    return _obfuscated_pattern(email).sub("[redacted]", text)
+
+
+def redact_address(text: str, email: str) -> str:
+    """The address itself wherever it stands alone; the tagged forms only when the exact address is NOT in the text, so a
+    record found through a tagged form (and ticked by a person) really loses it, and a record that has the exact address
+    keeps any other mailbox variant a human has not looked at."""
+    if mentions(text, email):
+        return redact_text(text, email, None)
+    return redact_variants(text, email)
 
 
 class HubSpotError(Exception):
@@ -85,6 +135,8 @@ class HubSpotLiveConnector(Connector):
         self._followups: list[str] = []
         self._wrote = False
         self.search_gaps: list[str] = []   # parts that could not be read in the searches so far (read by discovery)
+        self.search_notes: list[str] = []  # things the plan should say about the search that are not failures
+        self._adopted_phone: dict[str, str] = {}   # requester email -> the number found on their own contact
 
     def __repr__(self) -> str:  # never show anything configurable
         return "HubSpotLiveConnector()"
@@ -140,6 +192,14 @@ class HubSpotLiveConnector(Connector):
             return r.json() if r.content else {}
         raise HubSpotError(f"HubSpot kept answering {r.status_code}; gave up on {method} {path.split('?')[0]}")
 
+    def _search_groups(self, object_type: str, groups: list, props: list) -> list:
+        """HubSpot allows 5 filter groups a search. Asks in chunks of 5 and merges by id."""
+        seen: dict = {}
+        for i in range(0, len(groups), 5):
+            for r in self._search(object_type, groups[i:i + 5], props):
+                seen.setdefault(str(r["id"]), r)
+        return list(seen.values())
+
     def _search(self, object_type: str, groups: list, props: list, limit: int = 100) -> list:
         out, after = [], None
         while True:
@@ -175,18 +235,41 @@ class HubSpotLiveConnector(Connector):
                 out[str(r["id"])] = r.get("properties", {})
         return out
 
+    @staticmethod
+    def _plus_forms(email: str) -> tuple[str, str]:
+        """(the mailbox without a +tag, the wildcard that finds its tagged forms): priya@x.com -> priya+*@x.com."""
+        local, _, domain = normalise(email).partition("@")
+        base = local.split("+")[0]
+        return f"{base}@{domain}", f"{base}+*@{domain}"
+
     def _contacts(self, email: str, phone_digits: str) -> list:
+        base, wild = self._plus_forms(email)
         groups = [{"filters": [{"propertyName": "email", "operator": "EQ", "value": email}]},
-                  {"filters": [{"propertyName": "hs_additional_emails", "operator": "CONTAINS_TOKEN", "value": email}]}]
+                  {"filters": [{"propertyName": "hs_additional_emails", "operator": "CONTAINS_TOKEN", "value": email}]},
+                  # the same mailbox with a +tag (or without one, if the request itself is tagged): possible matches
+                  {"filters": [{"propertyName": "email", "operator": "EQ", "value": base}]},
+                  {"filters": [{"propertyName": "email", "operator": "CONTAINS_TOKEN", "value": wild}]},
+                  {"filters": [{"propertyName": "hs_additional_emails", "operator": "CONTAINS_TOKEN", "value": wild}]}]
         if phone_digits:
             groups.append({"filters": [{"propertyName": "hs_searchable_calculated_phone_number",
                                         "operator": "CONTAINS_TOKEN", "value": phone_digits}]})
-        return self._search("contacts", groups, CONTACT_PROPS)
-
-    def _mentions(self, email: str) -> list[tuple[str, dict]]:
-        """Notes and tasks whose text quotes the address, as (kind, record). Best effort: HubSpot tokenises text, so an
-        address in free text may not always match; each hit is confirmed against the text itself."""
+        rows = self._search_groups("contacts", groups, CONTACT_PROPS)
+        # HubSpot's wildcard is loose: keep only what is really this mailbox, a +tag form of it, or a phone match
         out = []
+        for c in rows:
+            p = c.get("properties", {})
+            if any(email_relation(a, email) for a in self._emails_of(p)):
+                out.append(c)
+            elif phone_digits and phone_digits in _digits(" ".join(filter(None, [p.get("phone"), p.get("mobilephone")]))):
+                out.append(c)
+        return out
+
+    def _mentions(self, email: str, with_variants: bool = False) -> list[tuple[str, dict]]:
+        """Notes, tasks, calls, meetings and emails whose text quotes the address, as (kind, record). Best effort: HubSpot tokenises text, so an
+        address in free text may not always match; each hit is confirmed against the text itself. With variants, a
+        +tag form of the mailbox is returned too, as (kind, record) with record["_relation"] = "variant"."""
+        out = []
+        base, wild = self._plus_forms(email)
         for kind, fields in TEXT_FIELDS.items():
             # HubSpot does not say how it splits text into tokens. Ask both ways: the whole address as one token, and
             # every piece of it (asha AND rao AND example AND com) in the same field. Each hit is then confirmed below.
@@ -196,17 +279,88 @@ class HubSpotLiveConnector(Connector):
                 groups.append({"filters": [{"propertyName": f, "operator": "CONTAINS_TOKEN", "value": email}]})
                 if len(pieces) > 1:
                     groups.append({"filters": [{"propertyName": f, "operator": "CONTAINS_TOKEN", "value": x} for x in pieces]})
+                if with_variants:
+                    groups.append({"filters": [{"propertyName": f, "operator": "CONTAINS_TOKEN", "value": wild}]})
+                    if base != email:
+                        groups.append({"filters": [{"propertyName": f, "operator": "CONTAINS_TOKEN", "value": base}]})
             try:
-                rows = self._search(PLURAL[kind], groups, fields + ["hs_timestamp"])
+                rows = self._search_groups(PLURAL[kind], groups, fields + ["hs_timestamp"])
             except HubSpotError as e:
                 self._gap(f"{PLURAL[kind]} text", e)
                 continue
             for r in rows:
                 text = " ".join((r.get("properties", {}).get(f) or "") for f in fields)
-                # Whole address only: priya.nair@example.com must not match inside priya.nair@example.com.au
-                if mentions(text, email):
+                rel = text_relation(text, email)   # whole address only: ...@example.com.au is not ...@example.com
+                if rel == "exact" or (rel in ("variant", "spelled") and with_variants):
+                    out.append((kind, {**r, "_relation": rel}))
+        return out
+
+    @staticmethod
+    def _phone_token_groups(d: str) -> list[list[str]]:
+        """The ways a 10-digit number is usually split in text, as lists of tokens that must ALL be in the field."""
+        # tokens that must ALL be in the field. HubSpot does not publish how it splits numbers, so ask for the digits,
+        # the usual spaced splits, and the usual one-word writings with a hyphen or dot (with and without a leading 0)
+        return [[d], ["0" + d], [d[:5], d[5:]], [d[:3], d[3:6], d[6:]], [d[:4], d[4:7], d[7:]],
+                [d[:5] + "-" + d[5:]], ["0" + d[:5] + "-" + d[5:]], [d[:5] + "." + d[5:]],
+                [d[:3] + "-" + d[3:6] + "-" + d[6:]], [d[:3] + "." + d[3:6] + "." + d[6:]]]
+
+    def _phone_mentions(self, digits: str) -> list[tuple[str, dict]]:
+        """Notes, tasks, calls, meetings and emails whose text holds the phone number in any common writing. Confirmed
+        against the text with the number-aware pattern, so +91 98000 00222 and 098000-00222 are the same number."""
+        out = []
+        for kind, fields in TEXT_FIELDS.items():
+            groups = [{"filters": [{"propertyName": f, "operator": "CONTAINS_TOKEN", "value": t} for t in toks]}
+                      for f in fields[:1] for toks in self._phone_token_groups(digits)]   # the body; titles rarely hold numbers
+            try:
+                rows = self._search_groups(PLURAL[kind], groups, fields + ["hs_timestamp"])
+            except HubSpotError as e:
+                self._gap(f"{PLURAL[kind]} text (phone)", e)
+                continue
+            for r in rows:
+                text = " ".join((r.get("properties", {}).get(f) or "") for f in fields)
+                if mentions(text, None, digits):
                     out.append((kind, r))
         return out
+
+    NAME_LIMIT = 25   # name-only candidates listed per request: a common name would otherwise bury the plan
+
+    def _name_mentions(self, first: str, last: str) -> list[tuple[str, dict]]:
+        """Notes that name the person (first and last name) but hold no email address and are not attached to anyone
+        else's contact. The weakest kind of match: always possible, never ticked."""
+        first, last = first.strip(), last.strip()
+        if len(first) < 2 or len(last) < 2:
+            return []
+        fields = TEXT_FIELDS["note"]
+        groups = [{"filters": [{"propertyName": f, "operator": "CONTAINS_TOKEN", "value": w.casefold()} for w in (first, last)]}
+                  for f in fields]
+        try:
+            rows = self._search_groups("notes", groups, fields + ["hs_timestamp"])
+        except HubSpotError as e:
+            self._gap("notes text (name)", e)
+            return []
+        out, skipped = [], 0
+        for r in rows:
+            text = " ".join((r.get("properties", {}).get(f) or "") for f in fields)
+            have = set(words(text))
+            if not ({w for w in words(first)} <= have and {w for w in words(last)} <= have):
+                continue
+            plain = re.sub(r"<[^>]+>", " ", text)
+            if _EMAIL_IN_TEXT.search(plain) or re.search(r"\bat\b[^.]{0,40}?\bdot\b|\[at\]|\(at\)", plain, re.I):
+                continue   # it carries an address: if it were the person's it was found by address; else it is someone else's
+            if len(out) >= self.NAME_LIMIT:
+                skipped += 1
+                continue
+            if set(self._associated_ids_of("notes", str(r["id"]), "contacts")):
+                continue   # attached to a contact: someone else's, or the person's own (found through the association)
+            out.append(("note", r))
+        if skipped:
+            self._note(f"{skipped} more notes name the person than the {self.NAME_LIMIT} listed (a common name?): not shown")
+        return out
+
+    def _note(self, msg: str) -> None:
+        """Something the plan should say about this search that is not a failure (for example the recycling bin)."""
+        if msg not in self.search_notes:
+            self.search_notes.append(msg)
 
     def _gap(self, what: str, e: Exception) -> None:
         """A part of HubSpot that could not be read. It is NOT treated as empty: the plan says it was not searched."""
@@ -228,23 +382,45 @@ class HubSpotLiveConnector(Connector):
         findings: list[Finding] = []
         contact_ids: list[str] = []
         low: set[str] = set()
-        for c in self._contacts(email_n, phone_n):   # contacts are the core: if they cannot be read, the search fails
+        contacts_found = self._contacts(email_n, phone_n)   # contacts are the core: if they cannot be read, the search fails
+        for c in contacts_found:
             cid, p = str(c["id"]), c.get("properties", {})
             by_email = email_n in self._emails_of(p)
             by_secondary = by_email and (p.get("email") or "").lower() != email_n
+            by_variant = (not by_email) and any(email_relation(a, email_n) for a in self._emails_of(p))
             contact_ids.append(cid)
             if not by_email:
-                low.add(cid)  # matched on phone only: might be someone else
+                low.add(cid)  # a +tag form of the mailbox, or a phone match only: might be someone else
             phone_n = phone_n or _digits(p.get("phone") or p.get("mobilephone") or "")
             if p.get("erasure_desk_hold") == "true":
                 continue  # already held for its legal period; it still owns its calls and notes below
             filled = sorted(k for k, v in p.items() if v and k not in SYSTEM_PROPS)
             findings.append(Finding(
                 store=self.name, record_type="contact", pointer=f"hubspot:contact/{cid}",
-                matched_on=("secondary_email" if by_secondary else "email") if by_email else "phone",
-                value_hash=fingerprint(email_n if by_email else phone_n), retention_class="personal_data",
-                summary=f"Contact record with {len(filled)} filled fields ({', '.join(filled)})",
+                matched_on=("secondary_email" if by_secondary else "email") if by_email
+                else "email_variant" if by_variant else "phone",
+                value_hash=fingerprint(email_n if by_email or by_variant else phone_n), retention_class="personal_data",
+                summary=("A +tag form of the same mailbox (possible match, not ticked): " if by_variant else "") + f"Contact record with {len(filled)} filled fields ({', '.join(filled)})",
                 confidence="low" if cid in low else "high", record_date=p.get("lastmodifieddate")))
+        # The number to look for in free text: the one given, else the one on a contact that holds the person's own address.
+        text_phone = _digits(phone) if phone else ""
+        first = last = ""
+        phone_holders: set[str] = set()
+        for c in contacts_found:
+            p = c.get("properties", {})
+            if email_n in self._emails_of(p):
+                text_phone = text_phone or _digits(p.get("phone") or p.get("mobilephone") or "")
+                first = first or (p.get("firstname") or "")
+                last = last or (p.get("lastname") or "")
+        if text_phone:
+            self._adopted_phone[email_n] = text_phone
+            try:   # how many contacts hold this number: a switchboard says nothing about one person
+                for c in self._search("contacts", [{"filters": [{"propertyName": "hs_searchable_calculated_phone_number",
+                                                                  "operator": "CONTAINS_TOKEN", "value": text_phone}]}],
+                                      ["phone", "mobilephone"]):
+                    phone_holders.add(str(c["id"]))
+            except HubSpotError as e:
+                self._gap("contacts by phone", e)
         linked: set[str] = set()
         for cid in contact_ids:
             for assoc, singular in ACTIVITIES.items():
@@ -265,14 +441,50 @@ class HubSpotLiveConnector(Connector):
                         value_hash=fingerprint(email_n), retention_class="personal_data",
                         summary=f"{singular.title()} linked to the contact",
                         confidence="low" if cid in low else "high", record_date=props[i].get("hs_timestamp")))
-        for kind, n in self._mentions(email_n):
+        for kind, n in self._mentions(email_n, with_variants=True):
             if f"{kind}/{n['id']}" in linked:
                 continue
+            variant = n["_relation"] in ("variant", "spelled")
+            what = ("a +tag form of the person's address" if n["_relation"] == "variant"
+                    else "the person's address spelled out (at / dot)")
             findings.append(Finding(
-                store=self.name, record_type=kind, pointer=f"hubspot:{kind}/{n['id']}", matched_on="text",
+                store=self.name, record_type=kind, pointer=f"hubspot:{kind}/{n['id']}",
+                matched_on="text_variant" if variant else "text",
                 value_hash=fingerprint(email_n), retention_class="personal_data",
-                summary=f"{kind.title()} that mentions the person in its text", action="redact",
+                summary=(f"{kind.title()} that mentions {what} (possible match, not ticked)"
+                         if variant else f"{kind.title()} that mentions the person in its text"),
+                action="redact", confidence="low" if variant else "high",
                 record_date=n.get("properties", {}).get("hs_timestamp")))
+        seen = {f.pointer for f in findings}
+        if text_phone:
+            if len(phone_holders) > settings.get("max_people"):
+                self._note(f"the phone number is on {len(phone_holders)} contacts (a switchboard?), so free text was not "
+                           "searched for it")
+            else:
+                for kind, n in self._phone_mentions(text_phone):
+                    ptr = f"hubspot:{kind}/{n['id']}"
+                    if ptr in seen or f"{kind}/{n['id']}" in linked:
+                        continue
+                    seen.add(ptr)
+                    findings.append(Finding(
+                        store=self.name, record_type=kind, pointer=ptr, matched_on="phone_text",
+                        value_hash=fingerprint(text_phone), retention_class="personal_data",
+                        summary=f"{kind.title()} that holds the person's phone number but not their address (possible match, "
+                                "not ticked: the number may belong to someone else)",
+                        action="redact", confidence="low", record_date=n.get("properties", {}).get("hs_timestamp")))
+        for kind, n in (self._name_mentions(first, last) if first and last else []):
+            ptr = f"hubspot:{kind}/{n['id']}"
+            if ptr in seen:
+                continue
+            seen.add(ptr)
+            findings.append(Finding(
+                store=self.name, record_type=kind, pointer=ptr, matched_on="name_text",
+                value_hash=fingerprint(email_n), retention_class="personal_data",
+                summary="Note that names the person but holds no address or number (possible match, not ticked: another "
+                        "person may share the name; edit by hand if it is them)",
+                action="redact", confidence="low", record_date=n.get("properties", {}).get("hs_timestamp")))
+        self._note("HubSpot's recycling bin was not searched: its search cannot see archived records, so a contact or "
+                   "activity deleted within the last 90 days may still be restorable there. Check it by hand.")
         return findings
 
     def leftover_scan(self, email: str, phone: Optional[str] = None) -> list[str]:
@@ -403,6 +615,7 @@ class HubSpotLiveConnector(Connector):
         if action == "redact":
             if kind not in TEXT_FIELDS:
                 return "manual_task"
+            phone = phone or self._adopted_phone.get(normalise(email))
             fields = TEXT_FIELDS[kind]
             rec = self._request("GET", f"/crm/v3/objects/{PLURAL[kind]}/{rid}", params={"properties": ",".join(fields)},
                                 allow_404=True)
@@ -411,11 +624,13 @@ class HubSpotLiveConnector(Connector):
             changed = {}
             for f in fields:
                 old = (rec.get("properties") or {}).get(f) or ""
-                new = redact_text(old, email or None, phone)   # whole address only; the phone however it is written
+                new = redact_address(old, email) if email else old   # whole address only (tagged forms only when no exact)
+                new = redact_text(new, None, phone)                 # the phone however it is written
                 if new != old:
                     changed[f] = new
-            if changed:
-                self._request("PATCH", f"/crm/v3/objects/{PLURAL[kind]}/{rid}", json={"properties": changed})
+            if not changed:
+                return "manual_task"   # nothing in the text is removable by address or number (e.g. it only names the person)
+            self._request("PATCH", f"/crm/v3/objects/{PLURAL[kind]}/{rid}", json={"properties": changed})
             return "redacted"
         if kind == "contact":  # permanent: HubSpot's GDPR delete, not the recoverable recycling-bin delete
             # HubSpot's GDPR delete leaves the contact's calls and tasks behind, unlinked, where nothing can find them
@@ -438,6 +653,7 @@ class HubSpotLiveConnector(Connector):
         read + batch update for redactions. Contacts are left to erase() (they need the permanent GDPR delete).
         Returns {pointer: result} for the items it handled."""
         self._assert_sandbox_write()
+        phone = phone or next((self._adopted_phone[normalise(e)] for e in emails if normalise(e) in self._adopted_phone), None)
         out: dict[str, str] = {}
         dels: dict[str, list[str]] = {}
         reds: dict[str, list[str]] = {}
@@ -465,13 +681,13 @@ class HubSpotLiveConnector(Connector):
                         old = recs[rid].get(f) or ""
                         new = old
                         for em in emails:
-                            new = redact_text(new, em, None)
+                            new = redact_address(new, em)
                         new = redact_text(new, None, phone)
                         if new != old:
                             changed[f] = new
                     if changed:
                         updates.append({"id": rid, "properties": changed})
-                    out[f"hubspot:{kind}/{rid}"] = "redacted"
+                    out[f"hubspot:{kind}/{rid}"] = "redacted" if changed else "manual_task"
                 if updates:
                     self._request("POST", f"/crm/v3/objects/{PLURAL[kind]}/batch/update", json={"inputs": updates})
         for kind, ids in dels.items():

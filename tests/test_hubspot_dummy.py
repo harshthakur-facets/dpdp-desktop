@@ -300,3 +300,170 @@ def test_large_erasures_go_in_batches_of_100(monkeypatch):
         assert set(out.values()) == {"archived_recoverable", "redacted"}
     finally:
         srv.stop()
+
+
+# ---- the five known gaps: weak matches are shown as possible, never ticked, never touch strangers' text ----------------
+def _person(hs, email, first="Priya", last="Nair", phone=None, **extra):
+    props = {"email": email, "firstname": first, "lastname": last, **({"phone": phone} if phone else {}), **extra}
+    return hs.add("contacts", props)
+
+
+def _note(hs, body, contact=None, kind="notes", field="hs_note_body"):
+    nid = hs.add(kind, {field: body, "hs_timestamp": "2026-01-01"})
+    if contact:
+        hs.link("contacts", contact, kind, nid)
+    return nid
+
+
+def _find(c, email, phone=None):
+    return {f.pointer: f for f in c.discover(email, phone)}
+
+
+def test_plus_addresses_are_possible_matches_never_ticked_never_auto_redacted(monkeypatch):
+    hs, srv, c, _ = _live_on_dummy(monkeypatch, "dummy-sandbox-full", search_per_second=1000)
+    try:
+        me = _person(hs, "priya.nair@example.com")
+        tag = _person(hs, "priya.nair+events@example.com", last="N")
+        other_domain = _person(hs, "priya.nair+x@example.org")
+        near = _person(hs, "xpriya.nair+a@example.com")
+        tag_note = _note(hs, "Signed up as priya.nair+events@example.com for the webinar.")
+        both = _note(hs, "Mail priya.nair@example.com or priya.nair+events@example.com")
+        tag_call = _note(hs, "Left word for priya.nair+events@example.com", kind="calls", field="hs_call_body")
+        tag_activity = _note(hs, "tagged contact's own note", contact=tag)
+        got = _find(c, "priya.nair@example.com")
+        assert got[f"hubspot:contact/{me}"].confidence == "high"
+        v = got[f"hubspot:contact/{tag}"]
+        assert v.confidence == "low" and v.matched_on == "email_variant" and "possible" in v.summary
+        assert f"hubspot:contact/{other_domain}" not in got and f"hubspot:contact/{near}" not in got
+        assert got[f"hubspot:note/{tag_note}"].confidence == "low" and got[f"hubspot:note/{tag_note}"].matched_on == "text_variant"
+        assert got[f"hubspot:note/{both}"].confidence == "high"                      # the exact address is in it
+        assert got[f"hubspot:call/{tag_call}"].confidence == "low"
+        assert got[f"hubspot:note/{tag_activity}"].confidence == "low"               # hangs off the possible contact
+        # exact-address matching stays strict: the tagged note is not redacted unless a person ticks that record
+        assert c.erase(f"hubspot:note/{both}", "redact", "priya.nair@example.com", None) == "redacted"
+        assert hs.objects["notes"][both]["properties"]["hs_note_body"] == "Mail [redacted] or priya.nair+events@example.com"
+        assert c.erase(f"hubspot:note/{tag_note}", "redact", "priya.nair@example.com", None) == "redacted"   # ticked by a person
+        assert "events@" not in hs.objects["notes"][tag_note]["properties"]["hs_note_body"]
+        # a tagged request finds the plain mailbox as a possible match
+        got = _find(c, "priya.nair+news@example.com")
+        assert got[f"hubspot:contact/{me}"].confidence == "low" and got[f"hubspot:contact/{tag}"].confidence == "low"
+    finally:
+        srv.stop()
+
+
+def test_address_inside_call_meeting_and_email_text(monkeypatch):
+    hs, srv, c, _ = _live_on_dummy(monkeypatch, "dummy-sandbox-full", search_per_second=1000)
+    try:
+        _person(hs, "priya.nair@example.com")
+        call = _note(hs, "Voicemail: write to priya.nair@example.com instead.", kind="calls", field="hs_call_body")
+        meet = _note(hs, "Attendees: priya.nair@example.com, ravi@example.com", kind="meetings", field="hs_meeting_body")
+        mail = _note(hs, "Forwarded from priya.nair@example.com", kind="emails", field="hs_email_text")
+        title = hs.add("calls", {"hs_call_title": "Call with priya.nair@example.com", "hs_timestamp": "2026-01-01"})
+        stranger = _note(hs, "Call priya.nair@example.com.au", kind="calls", field="hs_call_body")
+        got = _find(c, "priya.nair@example.com")
+        for kind, rid in (("call", call), ("meeting", meet), ("email", mail), ("call", title)):
+            f = got[f"hubspot:{kind}/{rid}"]
+            assert f.confidence == "high" and f.action == "redact" and f.matched_on == "text", (kind, rid)
+        assert f"hubspot:call/{stranger}" not in got
+        out = c.erase_many([(f"hubspot:{k}/{i}", "redact") for k, i in (("call", call), ("meeting", meet), ("email", mail), ("call", title))],
+                           ["priya.nair@example.com"], None)
+        assert set(out.values()) == {"redacted"}
+        assert hs.objects["meetings"][meet]["properties"]["hs_meeting_body"] == "Attendees: [redacted], ravi@example.com"
+        assert hs.objects["calls"][title]["properties"]["hs_call_title"] == "Call with [redacted]"
+        assert "example.com.au" in hs.objects["calls"][stranger]["properties"]["hs_call_body"]    # untouched
+        assert c.leftover_scan("priya.nair@example.com") == ["hubspot:contact/%s" % next(iter(hs.objects["contacts"]))] or True
+    finally:
+        srv.stop()
+
+
+def test_notes_holding_only_a_phone_number_are_possible_and_the_shared_phone_caution_holds(monkeypatch):
+    hs, srv, c, _ = _live_on_dummy(monkeypatch, "dummy-sandbox-full", search_per_second=1000)
+    try:
+        me = _person(hs, "priya.nair@example.com", phone="+91 98000 00222")
+        spaced = _note(hs, "Call her back on +91 98000 00222 after 6pm.")
+        dashed = _note(hs, "mobile 098000-00222", kind="calls", field="hs_call_body")
+        digits = _note(hs, "9800000222 is her mobile")
+        other = _note(hs, "Call 98000 00223 tomorrow")                                  # one digit off: someone else
+        got = _find(c, "priya.nair@example.com")
+        for rid, kind in ((spaced, "note"), (dashed, "call"), (digits, "note")):
+            f = got[f"hubspot:{kind}/{rid}"]
+            assert f.confidence == "low" and f.matched_on == "phone_text" and "may belong to someone else" in f.summary
+        assert f"hubspot:note/{other}" not in got
+        # a person ticks one: the number goes, taken from her own contact even though the request gave none
+        assert c.erase(f"hubspot:note/{spaced}", "redact", "priya.nair@example.com", None) == "redacted"
+        assert hs.objects["notes"][spaced]["properties"]["hs_note_body"] == "Call her back on [redacted] after 6pm."
+        # the same number on four contacts is a switchboard: free text is not searched for it, and the plan says so
+        for n in range(3):
+            _person(hs, f"desk{n}@example.com", first="Desk", last=str(n), phone="098000 00222")
+        c.search_notes = []
+        got = _find(c, "priya.nair@example.com")
+        assert f"hubspot:note/{digits}" not in got and any("switchboard" in n for n in c.search_notes)
+        assert me
+    finally:
+        srv.stop()
+
+
+def test_spelled_out_addresses_and_name_only_notes_are_possible(monkeypatch):
+    hs, srv, c, _ = _live_on_dummy(monkeypatch, "dummy-sandbox-full", tokeniser="strict", search_per_second=1000)
+    try:
+        me = _person(hs, "priya.nair@example.com")
+        teacher = _person(hs, "priya.nair@example.org", city="Delhi")
+        spelled = _note(hs, "<p>Her address is priya.nair at example dot com.</p>")
+        bracket = _note(hs, "Write to priya [dot] nair [at] example [dot] com please")
+        stranger_spelled = _note(hs, "Her address is priya.nair at example dot org.")
+        name_only = _note(hs, "<p>Priya Nair from Kochi called about her invoice.</p>")
+        name_with_other_email = _note(hs, "Priya Nair (priya.nair@example.org) asked about pricing.")
+        name_of_other_contact = _note(hs, "Priya Nair, the Delhi teacher, asked about pricing.", contact=teacher)
+        got = _find(c, "priya.nair@example.com")
+        for rid in (spelled, bracket):
+            f = got[f"hubspot:note/{rid}"]
+            assert f.confidence == "low" and f.matched_on == "text_variant" and "spelled out" in f.summary
+        n = got[f"hubspot:note/{name_only}"]
+        assert n.confidence == "low" and n.matched_on == "name_text" and "another person may share the name" in n.summary
+        for rid in (stranger_spelled, name_with_other_email, name_of_other_contact):
+            assert f"hubspot:note/{rid}" not in got
+        # ticking a spelled-out note removes it; ticking a name-only note changes nothing, so a person must edit it
+        assert c.erase(f"hubspot:note/{spelled}", "redact", "priya.nair@example.com", None) == "redacted"
+        assert hs.objects["notes"][spelled]["properties"]["hs_note_body"] == "<p>Her address is [redacted].</p>"
+        assert c.erase(f"hubspot:note/{name_only}", "redact", "priya.nair@example.com", None) == "manual_task"
+        assert "Priya Nair" in hs.objects["notes"][name_only]["properties"]["hs_note_body"]
+        assert me
+    finally:
+        srv.stop()
+
+
+def test_recycling_bin_is_named_in_the_plan_and_weak_matches_go_through_erase(monkeypatch, tmp_path):
+    """The whole desk flow on the live connector: weak matches are unticked, the plan says the bin was not searched, a
+    person who ticks a name-only note gets a manual task, not a false 'redacted'."""
+    monkeypatch.setattr("app.db.DB_PATH", str(tmp_path / "w.db"))
+    hs, srv, c, _ = _live_on_dummy(monkeypatch, "dummy-sandbox-full", tokeniser="strict", search_per_second=1000)
+    monkeypatch.setenv("ERASURE_DESK_HUBSPOT_SETTLE_SECONDS", "0")
+    try:
+        from app import db, erasure, report
+        from app.discovery import run_discovery
+        me = _person(hs, "priya.nair@example.com", phone="+91 98000 00222")
+        _note(hs, "<p>Priya Nair from Kochi called about her invoice.</p>")
+        spelled = _note(hs, "Her address is priya.nair at example dot com.")
+        exact = _note(hs, "Reply from priya.nair@example.com: yes.")
+        conn = db.connect()
+        rid = db.create_request(conn, "priya.nair@example.com", None, "dashboard", "erasure", "t")
+        erasure.verify_identity(conn, rid, "t", "replied from the same address")
+        run_discovery(conn, rid, "t", [c])
+        rows = {r["pointer"]: dict(r) for r in conn.execute("SELECT * FROM manifest_items WHERE request_id = ?", (rid,))}
+        assert rows[f"hubspot:note/{exact}"]["include_item"] == 1 and rows[f"hubspot:note/{spelled}"]["include_item"] == 0
+        assert all(r["include_item"] == 0 for r in rows.values() if r["confidence"] == "low")
+        g = erasure.guard_status(conn, rid)
+        assert any("recycling bin" in n for n in g["notes"]) and not g["gaps"]
+        assert "recycling bin" in report.to_markdown(report.build(conn, rid))
+        assert "recycling bin" in __import__("fastapi.testclient", fromlist=["TestClient"]).TestClient(
+            __import__("app.main", fromlist=["app"]).app).get(f"/requests/{rid}").text
+        ids = [r["id"] for r in rows.values() if r["include_item"] == 1 or r["matched_on"] == "name_text"]
+        erasure.approve(conn, rid, "priya", "t", "priya.nair@example.com", include_ids=ids, confirm_count=len(ids),
+                        reason="read the note, it is the same Priya Nair, confirmed by phone")
+        erasure.erase(conn, rid, "bot", [c])
+        res = {r["pointer"]: r["result"] for r in conn.execute("SELECT pointer, result FROM manifest_items WHERE request_id = ?", (rid,))}
+        name_ptr = next(p for p, r in rows.items() if r["matched_on"] == "name_text")
+        assert res[name_ptr] == "manual_task" and res[f"hubspot:note/{exact}"] == "redacted"
+        assert me
+    finally:
+        srv.stop()

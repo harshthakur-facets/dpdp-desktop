@@ -90,7 +90,7 @@ def guard_status(conn, rid: int) -> dict:
         gaps.append(f"part of a store could not be searched, so its records are not listed: {st['unsearched']}")
     if st.get("too_short"):
         gaps.append("a name or address given was too short to search safely")
-    return {"weak_identity": weak, "gaps": gaps, "bulk_limit": BULK_LIMIT,
+    return {"weak_identity": weak, "gaps": gaps, "bulk_limit": BULK_LIMIT, "notes": list(st.get("notes", [])),
             "notice": "Names inside free text are not searched, and redaction removes emails and phone numbers, not names."}
 
 
@@ -289,6 +289,7 @@ def erase(conn, rid: int, actor: str, connectors=None) -> dict:
                              retention_policy.basis(it["retention_class"]), db.now(), it["hold_until"]))
                 else:
                     result = "redacted"
+                    saw_manual = changed_any = False
                     for ident in db.identifiers(req):  # take out the email and every confirmed alias
                         r = c.erase(it["pointer"], it["action"], ident, req["phone"])
                         if r == "not_found":
@@ -297,6 +298,10 @@ def erase(conn, rid: int, actor: str, connectors=None) -> dict:
                         if it["action"] != "redact":
                             result = r
                             break
+                        saw_manual |= r == "manual_task"
+                        changed_any |= r == "redacted"
+                    if it["action"] == "redact" and result == "redacted" and saw_manual and not changed_any:
+                        result = "manual_task"   # nothing in the text could be removed by address or number: a person edits it
             except PermissionError:
                 result = "manual_task"
             except Exception as e:  # never let one failure hide the rest, and never claim success
@@ -327,7 +332,10 @@ def erase(conn, rid: int, actor: str, connectors=None) -> dict:
     kept |= {r["pointer"] for r in conn.execute("SELECT pointer FROM holds WHERE request_id = ?", (rid,))}  # held earlier
     idents = db.identifiers(req)
     now_found, st = find_all(list(connectors.values()), req)
-    left = [f.pointer for f in now_found]
+    # A record redacted a moment ago may now match only weakly (it still NAMES the person): that is what the name check
+    # flags for a human, not a failure of this erase. Strong matches in a record we redacted still count.
+    redacted = {r["pointer"] for r in conn.execute("SELECT pointer FROM manifest_items WHERE request_id = ? AND result = 'redacted'", (rid,))}
+    left = [f.pointer for f in now_found if not (f.confidence == "low" and f.pointer in redacted)]
     # A phone that sits on many different people (a switchboard) says nothing about this person: do not scan on it.
     scan_phone = None if _digits_of(req["phone"]) in st.get("common_phones", []) else req["phone"]
     left += [p for c in connectors.values() for ident in idents for p in c.leftover_scan(ident, scan_phone)]

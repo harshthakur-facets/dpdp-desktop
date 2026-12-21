@@ -74,6 +74,7 @@
     {% if guard.weak_identity %}<p class="error"><b>Identity is not proven by the sender's address.</b> Nothing matched the address the request came from. Confirm who is asking before ticking anything.</p>{% endif %}
     {% if guard.gaps %}<div class="error"><b>The search has gaps:</b><ul>{% for g in guard.gaps %}<li>{{ g }}</li>{% endfor %}</ul>
       <label><input type="checkbox" name="ack_gaps" value="1" style="width:auto"> I understand some records may not be listed and I will check by hand</label></div>{% endif %}
+    {% if guard.notes %}<div class="muted"><b>What this search cannot see:</b><ul>{% for n in guard.notes %}<li>{{ n }}</li>{% endfor %}</ul></div>{% endif %}
     <p class="muted">{{ guard.notice }}</p>
     <label>How you confirmed it is the same person (needed when the match is uncertain or you tick an uncertain record)</label>
     <input name="reason" placeholder="e.g. called the number on file, checked ID" autocomplete="off">

@@ -58,7 +58,8 @@ def phone_pattern(phone: str):
     if len(d) < 10:
         return None
     core = r"[\s().-]{0,2}".join(d)
-    return re.compile(r"(?<!\d)(?:\+\d{1,3}[\s.-]*)?\(?" + core + r"(?!\d)")
+    # a leading +country code, or the national trunk 0 (098000 00222), may come before the ten digits
+    return re.compile(r"(?<!\d)(?:\+\d{1,3}[\s.-]*|0{1,2}[\s.-]*)?\(?" + core + r"(?!\d)")
 
 
 def mentions(text: str, email: str | None = None, phone: str | None = None) -> bool:

@@ -24,6 +24,7 @@
 {% if s.deleted %}<h3>Deleted</h3>{{ rows(s.deleted, [("Class","class"),("Deleted on","deleted_at")]) }}{% endif %}
 {% if s.redacted %}<h3>Redacted (the person was removed from a shared record; the record stays)</h3>{{ rows(s.redacted, [("Check by hand","note")]) }}{% endif %}
 {% if s.manual %}<h3>Left for a person to do by hand</h3><p class="muted">No automatic connector for these. Do it by hand in that system and record when.</p>{{ rows(s.manual, [("Plan","plan")]) }}{% endif %}
+{% if rep.search_notes %}<h3>What the search could not see</h3><ul>{% for n in rep.search_notes %}<li>{{ n }}</li>{% endfor %}</ul>{% endif %}
 {% if rep.tasks %}<h3>Ad platforms (tracked manual tasks)</h3><p class="muted">HubSpot source lists first, then each platform by hand.</p>
 <table><tr><th>Task</th><th>On a source list</th><th>Status</th><th>By</th><th>On</th><th>Note</th></tr>
 {% for t in rep.tasks %}<tr><td>{{ t.title }}</td><td>{{ t.in_source or "" }}</td><td>{{ t.status }}</td><td>{{ t.done_by or "" }}</td><td>{{ (t.done_at or "")[:10] }}</td><td>{{ t.note or "" }}</td></tr>{% endfor %}

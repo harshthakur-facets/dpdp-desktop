@@ -80,7 +80,7 @@ class FakeHubSpot:
                 if rec:
                     res.append({"id": i["id"], "properties": {k: v for k, v in rec.items() if k in body["properties"]}})
             return httpx.Response(200, json={"results": res})
-        if req.method == "POST" and path == "/crm/v3/objects/tasks/search":
+        if req.method == "POST" and re.fullmatch(r"/crm/v3/objects/(tasks|calls|meetings|emails)/search", path):
             return httpx.Response(200, json={"total": 0, "results": []})
         if req.method == "POST" and path == "/crm/v3/properties/contacts":
             return httpx.Response(201, json=body)
@@ -134,9 +134,9 @@ def test_discovers_contact_activities_and_text_mentions():
 def test_phone_is_searched_without_country_code():
     fake = FakeHubSpot()
     conn_for(fake).discover("asha.rao@example.com", "+91 98000 00101")
-    sent = [c[2]["body"] for c in fake.calls if c[1] == "/crm/v3/objects/contacts/search"][0]
-    phone_filter = sent["filterGroups"][2]["filters"][0]
-    assert phone_filter["propertyName"] == "hs_searchable_calculated_phone_number" and phone_filter["value"] == "9800000101"
+    sent = [c[2]["body"] for c in fake.calls if c[1] == "/crm/v3/objects/contacts/search"]
+    filters = [f for body in sent for g in body["filterGroups"] for f in g["filters"]]   # HubSpot takes 5 groups a search
+    assert {"propertyName": "hs_searchable_calculated_phone_number", "operator": "CONTAINS_TOKEN", "value": "9800000101"} in filters
 
 
 def test_uses_bearer_token_and_reads_only():
