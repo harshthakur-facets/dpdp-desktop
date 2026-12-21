@@ -28,7 +28,7 @@ def snapshot(connectors) -> dict:
     for name in ("hubspot", "smartlead", "clickup", "billing"):
         data = json.loads(by[name].state.read_text())
         for coll, recs in data.items():
-            if coll.startswith("_"):
+            if coll.startswith("_") or coll == "lists":   # list memberships are checked by check_lists
                 continue
             for r in recs:
                 snap[(name, coll, r["id"])] = json.dumps(r, sort_keys=True)
@@ -132,6 +132,26 @@ def check_state(ck: Checker, cases: dict, before: dict, after: dict, conn, as_of
              "; ".join(map(str, changed[:5])))
     new = [k for k in after if k not in before]
     ck.check(not new, f"[{label}] nothing new was created in any store", "; ".join(map(str, new[:5])))
+
+
+def lists_of(connectors) -> dict:
+    """HubSpot list memberships: {list id: (platform, [contact ids])}."""
+    hub = next(c for c in connectors if c.name == "hubspot")
+    return {l["id"]: (l.get("platform"), list(l["contact_ids"])) for l in json.loads(hub.state.read_text()).get("lists", [])}
+
+
+def check_lists(ck: Checker, cases: dict, before: dict, after: dict, approved: dict):
+    """Erased people leave every ad-sync list; nobody else moves, and lists that feed no ad platform are untouched."""
+    gone = {key_of(ptr)[2] for p in cases["personas"] if p["key"] in approved
+            for ptr, f in p["owned"].items() if f["kind"] == "hold" and ptr.startswith("hubspot:contact/")}
+    bad = []
+    for lid, (platform, members) in before.items():
+        expect = [m for m in members if not (platform and m in gone)]
+        if after.get(lid, (None, None))[1] != expect:
+            bad.append(f"{lid}: expected {len(expect)} members, got {len(after.get(lid, (None, []))[1] or [])}")
+    removed = sum(len(m) for _, m in before.values()) - sum(len(m) for _, m in after.values())
+    ck.check(not bad and removed > 0, f"HubSpot ad-sync lists: {removed} requester membership(s) removed, every other membership "
+             "and the non-ad list unchanged", "; ".join(bad[:5]))
 
 
 def check_no_trace(ck: Checker, cases: dict, after: dict, approved: dict, label: str):

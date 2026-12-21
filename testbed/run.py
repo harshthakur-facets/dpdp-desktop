@@ -105,6 +105,7 @@ def run(data_dir: Path, work_dir: Path, out_dir: Path, today: date | None = None
     ck = V.Checker()
     timeline: list[str] = []
     before = V.snapshot(connectors)
+    lists_before = V.lists_of(connectors)
     say(f"Fake data: {len(before)} records across {len(connectors)} stores, {len(cases['mails'])} emails in the inbox.")
 
     # 1. The mailbox is read and every email takes the automatic path.
@@ -126,6 +127,7 @@ def run(data_dir: Path, work_dir: Path, out_dir: Path, today: date | None = None
 
         # 2. A person handles what the tool flagged, then gives the final approval. One request at a time.
         approved, errors, guard_blocked = {}, {}, []
+        close_blocked, task_errors = [], []
         for p in cases["personas"]:
             if not p["approve"]:
                 continue
@@ -162,6 +164,21 @@ def run(data_dir: Path, work_dir: Path, out_dir: Path, today: date | None = None
                 erasure.approve(conn, rid, HUMAN, "mailbox-bot", typed_email=email_, include_ids=ticked,
                                 confirm_count=len(ticked), **extra)
                 erasure.erase(conn, rid, HUMAN, connectors)
+                # Ad platforms: the request must not close while the manual tasks are open; a person then records each.
+                from app import ad_audiences
+                try:
+                    erasure.close(conn, rid, HUMAN)
+                    close_blocked.append((p["key"], False))
+                except erasure.StepError:
+                    close_blocked.append((p["key"], True))
+                tasks = ad_audiences.tasks(conn, rid)
+                src = [t for t in tasks if t["platform"] == ad_audiences.SOURCE]
+                if not (src and src[0]["status"] == "done" and len(tasks) == 4):
+                    task_errors.append(f"{p['key']}: source step not done automatically or tasks missing")
+                for t in tasks:
+                    if t["status"] == "open":
+                        ad_audiences.complete(conn, t["id"], "testbed-marketing",
+                                              "testbed: removed from the platform audience and checked its size")
                 erasure.close(conn, rid, HUMAN)
                 approved[p["key"]] = {"rid": rid, "email": db.get_request(conn, rid)["email"]}
             except Exception as e:
@@ -169,6 +186,12 @@ def run(data_dir: Path, work_dir: Path, out_dir: Path, today: date | None = None
         ck.check(guard_blocked and all(b for _, b in guard_blocked),
                  f"guardrails refused a bare approval in all {len(guard_blocked)} uncertain or gapped plans until the reviewer gave a reason",
                  str([k for k, b in guard_blocked if not b]))
+        ck.check(close_blocked and all(b for _, b in close_blocked),
+                 f"none of the {len(close_blocked)} erased requests could close while its ad platform tasks were open",
+                 str([k for k, b in close_blocked if not b]))
+        ck.check(close_blocked and not task_errors, "each erasure took the person off the HubSpot source lists first and opened "
+                 "one tracked task per ad platform (Google, LinkedIn, Meta)", "; ".join(task_errors[:3]))
+        V.check_lists(ck, cases, lists_before, V.lists_of(connectors), approved)
         ck.check(not errors, f"all {sum(1 for p in cases['personas'] if p['approve'])} approved requests erased and verified cleanly",
                  "; ".join(f"{k}: {v}" for k, v in errors.items()))
         for p in cases["personas"]:

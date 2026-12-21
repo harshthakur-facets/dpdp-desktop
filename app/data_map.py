@@ -199,12 +199,18 @@ STORES_RAW = [
        source="v|Outrider and Praxis bots, people", flows="u|Unknown", basis="u|Unknown", retention="i|Workspace setting", deletion="i|Delete or redact messages via admin tools",
        copies="u|Exports", region="u|Unknown", access="u|Unknown", open="Workspace retention setting? Which channels carry personal data?"),
     # ---------------- Marketing and web ----------------
-    _s("Ad platforms: audiences and pixels (Google, LinkedIn, Meta)", GROUPS[4], "no", None,
-       owner="u|Marketing owner unknown", categories="u|Uploaded email or phone lists, cookie and device ids", subjects="u|Prospects and visitors",
-       source="u|Not known whether lists come from HubSpot", flows="u|Platforms keep their own copies", basis="u|No consent record known",
+    _s("Ad platforms: audiences and pixels (Google, LinkedIn, Meta)", GROUPS[4], "partial", None,
+       owner="u|Marketing owner unknown (who runs the ads is still to be confirmed)", categories="u|Uploaded email or phone lists, cookie and device ids", subjects="u|Prospects and visitors",
+       source="i|Assumed fed from HubSpot ad-sync lists (the desk handles that case). u|Not confirmed which lists sync, or whether lists are also uploaded by hand",
+       flows="u|Platforms keep their own copies", basis="u|No consent record known",
        retention="i|" + P1 + ": remove from the source list first, then refresh or delete each audience",
-       deletion="i|Google: remove from audience, no per-person delete for remarketing (list duration only). LinkedIn and Meta: unchecked. Tracked manual task", copies="i|Audience copies at each platform",
-       region="u|Unknown", access="u|Ad account owners unknown", open="Which platforms and accounts? Are audiences built from HubSpot? Are pixels consent-gated?"),
+       deletion="v|Erasure Desk (app/ad_audiences.py): during erase the person's contacts are taken off every HubSpot ad-sync list first, then one tracked manual task per platform opens; the request cannot close until each is recorded done or not applicable, with who and when. "
+                "i|Google: Customer Match supports removing one person (upload or API remove, jobs can take 6+ hours); website remarketing lists have no per-person delete, membership ends with list duration (max 540 days). "
+                "LinkedIn: contact-list audiences cannot be edited per person, re-upload without them or delete the audience; uploaded list data is deleted within 30 days. "
+                "Meta: customer-list audiences support removing one person (Ads Manager or the audience users API); pixel audiences expire with their window (max 180 days)",
+       copies="i|Audience copies at each platform",
+       region="u|Unknown", access="u|Ad account owners unknown",
+       open="Which platforms and accounts? Which HubSpot lists sync to ads? Live HubSpot list removal is still manual (the source task stays open). No ad platform connector until the ad owner is consulted. Are pixels consent-gated?"),
     _s("LinkedIn Ads reporting", GROUPS[4], "no", None,
        owner="v|outrider (read-only API)", categories="v|Company-level report data (MEMBER_COMPANY pivot)", subjects="v|Companies",
        source="v|LinkedIn API", flows="v|Outrider analysis", basis="n/a", retention="n/a company data", deletion="n/a", copies="u|Unknown", region="u|Unknown",

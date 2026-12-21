@@ -1,0 +1,85 @@
+"""Ad platforms: the source list comes first, each platform is a tracked manual task, and nothing closes while one is open."""
+
+from app import ad_audiences, db
+from app.connectors import ALL_CONNECTORS
+from tests.conftest import approve, discovered, finish_ad_tasks
+
+
+def _erased(client):
+    rid = discovered(client)
+    assert "error=" not in approve(client, rid)
+    client.post(f"/requests/{rid}/erase")
+    return rid
+
+
+def _lists():
+    return {l["id"]: l["contact_ids"] for l in ALL_CONNECTORS[0]._load()["lists"]}
+
+
+def test_source_lists_cleared_first_and_one_task_per_platform(client):
+    before = _lists()
+    rid = _erased(client)
+    after = _lists()
+    # Asha (101) leaves the Google and LinkedIn ad-sync lists; everyone else stays, and the non-ad list is untouched.
+    assert after["L1"] == ["102", "104"] and after["L2"] == ["103"] and after["L3"] == before["L3"]
+    assert after["L4"] == before["L4"] == ["101", "105"]
+    tasks = {t["platform"]: t for t in ad_audiences.tasks(db.connect(), int(rid))}
+    assert set(tasks) == {"hubspot_source", "google", "linkedin", "meta"}
+    assert tasks["hubspot_source"]["status"] == "done" and tasks["hubspot_source"]["done_by"] == "erasure-desk"
+    assert {p: tasks[p]["in_source"] for p in ("google", "linkedin", "meta")} == {"google": "yes", "linkedin": "yes", "meta": "no"}
+    assert all(tasks[p]["status"] == "open" for p in ("google", "linkedin", "meta"))
+    page = client.get(f"/requests/{rid}").text
+    assert "Ad platforms: tracked manual tasks" in page and "540 days" in page
+
+
+def test_cannot_close_while_tasks_open(client):
+    rid = _erased(client)
+    r = client.post(f"/requests/{rid}/close", follow_redirects=False)
+    assert "error=" in r.headers["location"] and "ad+platform" in r.headers["location"].replace("%20", "+")
+    assert db.get_request(db.connect(), int(rid))["status"] == "erased"
+    finish_ad_tasks(client, rid)
+    client.post(f"/requests/{rid}/close")
+    assert db.get_request(db.connect(), int(rid))["status"] == "closed"
+    rep = client.get(f"/requests/{rid}/report.md").text
+    assert "Ad platforms (tracked manual tasks)" in rep and "meera" in rep
+
+
+def test_recording_a_task_needs_a_person_and_a_note_without_emails(client):
+    rid = _erased(client)
+    conn = db.connect()
+    g = next(t for t in ad_audiences.tasks(conn, int(rid)) if t["platform"] == "google")
+    for who, note in [("", "removed from the list"), ("automation", "removed from the list"), ("meera", "done"),
+                      ("meera", "removed asha.rao@example.com from the list")]:
+        r = client.post(f"/requests/{rid}/tasks/{g['id']}", data={"done_by": who, "note": note}, follow_redirects=False)
+        assert "error=" in r.headers["location"], (who, note)
+    r = client.post(f"/requests/{rid}/tasks/{g['id']}", data={"done_by": "meera", "note": "Facets runs no Google ads",
+                                                            "outcome": "not_applicable"}, follow_redirects=False)
+    assert "error=" not in r.headers["location"]
+    assert next(t for t in ad_audiences.tasks(db.connect(), int(rid)) if t["platform"] == "google")["status"] == "not_applicable"
+    r = client.post(f"/requests/{rid}/tasks/{g['id']}", data={"done_by": "meera", "note": "again, to be sure"}, follow_redirects=False)
+    assert "error=" in r.headers["location"]   # already recorded
+
+
+def test_platform_task_waits_for_the_source_step(client):
+    """A store with no list support (e.g. live HubSpot today) leaves the source step open: platforms must wait for it."""
+    conn = db.connect()
+    rid = db.create_request(conn, "x@example.com", None, "dashboard", "erasure", "test")
+    items = [{"include_item": 1, "action": "hold", "store": "hubspot", "pointer": "hubspot:contact/9"}]
+    ad_audiences.handle_sources(conn, rid, items, {"hubspot": object()})
+    conn.commit()
+    t = {t["platform"]: t for t in ad_audiences.tasks(conn, rid)}
+    assert t["hubspot_source"]["status"] == "open" and t["meta"]["in_source"] == "unknown"
+    import pytest
+    with pytest.raises(ad_audiences.TaskError, match="source lists first"):
+        ad_audiences.complete(conn, t["meta"]["id"], "meera", "removed from the audience")
+    ad_audiences.complete(conn, t["hubspot_source"]["id"], "meera", "removed from both ad-sync lists by hand")
+    ad_audiences.complete(conn, t["meta"]["id"], "meera", "removed from the audience")
+    assert ad_audiences.open_count(conn, rid) == 2
+
+
+def test_running_erase_preparation_twice_does_not_duplicate_tasks(client):
+    rid = _erased(client)
+    conn = db.connect()
+    items = conn.execute("SELECT * FROM manifest_items WHERE request_id = ?", (rid,)).fetchall()
+    ad_audiences.handle_sources(conn, int(rid), items, {c.name: c for c in ALL_CONNECTORS})
+    assert len(ad_audiences.tasks(conn, int(rid))) == 4

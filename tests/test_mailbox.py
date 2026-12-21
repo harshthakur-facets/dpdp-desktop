@@ -51,6 +51,8 @@ def test_human_approval_finishes_what_the_mailbox_prepared(client):
     asha = by_email(db.connect())["asha.rao@example.com"]
     assert "error=" not in approve(client, asha["id"])
     client.post(f"/requests/{asha['id']}/erase")
+    from tests.conftest import finish_ad_tasks
+    finish_ad_tasks(client, asha["id"])
     client.post(f"/requests/{asha['id']}/close")
     conn = db.connect()
     assert db.get_request(conn, asha["id"])["status"] == "closed"

@@ -94,6 +94,20 @@ CREATE TABLE IF NOT EXISTS scan_runs (
     at TEXT NOT NULL,
     results TEXT NOT NULL           -- JSON
 );
+-- Steps a person does by hand in another system (ad platforms), tracked until done. See app/ad_audiences.py.
+CREATE TABLE IF NOT EXISTS manual_tasks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    request_id INTEGER NOT NULL,
+    platform TEXT NOT NULL,          -- 'hubspot_source', 'google', 'linkedin', 'meta'
+    title TEXT NOT NULL,
+    in_source TEXT,                  -- was the person on a source list for this platform: 'yes', 'no', 'unknown'
+    status TEXT NOT NULL,            -- 'open', 'done', 'not_applicable'
+    created_at TEXT NOT NULL,
+    done_by TEXT,
+    done_at TEXT,
+    note TEXT,
+    UNIQUE (request_id, platform)
+);
 -- Append-only: the app only ever INSERTs here. Triggers block edits and deletes.
 CREATE TABLE IF NOT EXISTS audit_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

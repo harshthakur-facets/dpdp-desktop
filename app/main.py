@@ -18,7 +18,7 @@ import threading
 import time
 from contextlib import asynccontextmanager
 
-from app import assist, automation, data_map, db, erasure, holds, mailbox, vault
+from app import ad_audiences, assist, automation, data_map, db, erasure, holds, mailbox, vault
 from app import report as report_mod
 from app.discovery import run_discovery
 from app import retention_policy
@@ -195,9 +195,23 @@ def request_detail(request: Request, rid: int, error: Optional[str] = None):
         items = conn.execute("SELECT * FROM manifest_items WHERE request_id = ? ORDER BY store, record_type", (rid,)).fetchall()
         events = conn.execute("SELECT * FROM audit_events WHERE request_id = ? ORDER BY id", (rid,)).fetchall()
         guard = erasure.guard_status(conn, rid)
+        tasks = ad_audiences.tasks(conn, rid)
     items = [{**dict(r), "chain": _chain(r)} for r in items]
     return templates.TemplateResponse(request, "request.html", {
-        "req": req, "items": items, "events": events, "error": error, "operator": OPERATOR, "guard": guard})
+        "req": req, "items": items, "events": events, "error": error, "operator": OPERATOR, "guard": guard, "tasks": tasks})
+
+
+@app.post("/requests/{rid}/tasks/{tid}")
+def record_task(rid: int, tid: int, done_by: str = Form(""), note: str = Form(""), outcome: str = Form("done")):
+    with db.connect() as conn:
+        t = conn.execute("SELECT request_id FROM manual_tasks WHERE id = ?", (tid,)).fetchone()
+        if t is None or t["request_id"] != rid:
+            raise HTTPException(404)
+        try:
+            ad_audiences.complete(conn, tid, done_by, note, outcome)
+        except ad_audiences.TaskError as e:
+            return back(rid, str(e))
+    return back(rid)
 
 
 @app.post("/requests/{rid}/type")

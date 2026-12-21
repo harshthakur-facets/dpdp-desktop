@@ -2,7 +2,7 @@ import sqlite3
 
 import pytest
 
-from tests.conftest import approve, discovered, new_request
+from tests.conftest import approve, discovered, finish_ad_tasks, new_request
 
 
 def verify(client, rid):
@@ -55,6 +55,7 @@ def test_full_erasure_flow(client):
     assert "error=" in approve(client, rid, approver="harsh")           # the preparer cannot approve
     assert "error=" not in approve(client, rid, approver="priya")
     client.post(f"/requests/{rid}/erase")
+    finish_ad_tasks(client, rid)
     client.post(f"/requests/{rid}/close")
 
     conn = db.connect()
@@ -73,7 +74,7 @@ def test_full_erasure_flow(client):
     assert is_suppressed(conn, "ASHA.RAO@example.com")
     actions = [e["action"] for e in conn.execute("SELECT action FROM audit_events WHERE request_id = ?", (rid,))]
     assert actions == ["request_received", "identity_verified"] + ["discovery_ran"] * 4 + ["jump_ran"] + [
-        "erasure_approved", "erase_ran", "name_left_in_text", "needs_attention", "verify_passed", "suppression_added", "request_closed"]
+        "erasure_approved", "ad_audiences_prepared", "erase_ran", "name_left_in_text", "needs_attention", "verify_passed", "suppression_added"] + ["manual_task_recorded"] * 3 + ["request_closed"]
 
 
 def test_access_request_cannot_be_erased(client):

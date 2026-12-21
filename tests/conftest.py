@@ -45,3 +45,12 @@ def approve(client, rid, approver="priya", email=None, ids=None, count=None):
         "confirm_count": str(len(ids) if count is None else count), "include": [str(i) for i in ids]},
         follow_redirects=False)
     return r.headers["location"]
+
+
+def finish_ad_tasks(client, rid, who="meera"):
+    """Records every open ad platform task for a request, as the marketing owner would after doing it by hand."""
+    from app import ad_audiences, db
+    conn = db.connect()
+    for t in ad_audiences.tasks(conn, int(rid)):
+        if t["status"] == "open":
+            client.post(f"/requests/{rid}/tasks/{t['id']}", data={"done_by": who, "note": "removed from the audience, size checked"})

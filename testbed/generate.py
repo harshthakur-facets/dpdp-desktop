@@ -425,6 +425,16 @@ def build(out: Path, today: date | None = None, seed: int = 7) -> dict:
     w.hs_contact(p, "other.hindi@zen.example", "आशा", "राव", "", w.ago(50), fate="untouched")
     w.eml("25-hindi", "hindi.user@hotmail.example", "Hindi User", "Delete my data", "Please delete my data.\nName: आशा राव\n", "awaiting_approval")
 
+    # ---------- HubSpot lists that feed ad audiences (and one that does not). Requesters' contacts must leave only the
+    # ad-sync lists; every other membership must stay exactly as it is.
+    ids = [c["id"] for c in w.hs["contacts"]]
+    w.hs["lists"] = [
+        {"id": "L-google", "name": "Google Ads - Customer Match", "platform": "google", "contact_ids": [i for i in ids if int(i) % 2 == 0]},
+        {"id": "L-linkedin", "name": "LinkedIn - Matched Audience", "platform": "linkedin", "contact_ids": [i for i in ids if int(i) % 3 == 0]},
+        {"id": "L-meta", "name": "Meta - Custom Audience", "platform": "meta", "contact_ids": [i for i in ids if int(i) % 5 == 0]},
+        {"id": "L-webinar", "name": "Webinar attendees (no ad sync)", "contact_ids": [i for i in ids if int(i) % 4 == 0]},
+    ]
+
     # ---------- write everything
     for name, data in (("hubspot", w.hs), ("smartlead", w.sl), ("clickup", w.cu), ("billing", w.bl), ("praxis", w.px)):
         (out / f"{name}.json").write_text(json.dumps({"_note": "FAKE test bed data. Every person is made up.", **data}, indent=1))

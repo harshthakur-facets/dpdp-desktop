@@ -91,6 +91,28 @@
   <p class="muted">Nothing found in the connected stores.</p>
   {% endif %}
 </div>
+{% if tasks %}
+<div class="card">
+  <h3>Ad platforms: tracked manual tasks</h3>
+  <p class="muted">No connector to any ad account yet. The HubSpot source lists come first (or the next sync adds the person back),
+  then each platform by hand. The request cannot be closed while a task is open.</p>
+  <table>
+    <tr><th>Task</th><th>On a source list?</th><th>What to do</th><th>Status</th></tr>
+    {% for t in tasks %}
+    <tr><td><b>{{ t.title }}</b></td><td>{{ t.in_source or "" }}</td>
+        <td><ol style="margin:0 0 0 16px; padding:0">{% for s in t.steps %}<li>{{ s }}</li>{% endfor %}</ol></td>
+        <td>{% if t.status == "open" %}
+          <form method="post" action="/requests/{{ req.id }}/tasks/{{ t.id }}">
+            <input name="done_by" placeholder="who did it" autocomplete="off">
+            <input name="note" placeholder="what was done (audiences, list duration); no emails" autocomplete="off">
+            <button class="btn" name="outcome" value="done">Done</button>
+            <button class="btn" name="outcome" value="not_applicable">Not applicable</button>
+          </form>
+        {% else %}<b>{{ t.status.replace("_", " ") }}</b> by {{ t.done_by }} on {{ (t.done_at or "")[:10] }}<br><span class="muted">{{ t.note or "" }}</span>{% endif %}</td></tr>
+    {% endfor %}
+  </table>
+</div>
+{% endif %}
 <p><a href="/requests/{{ req.id }}/report">Open report (print or save as PDF)</a></p>
 <div class="card">
   <h3>Audit log</h3>

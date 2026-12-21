@@ -49,6 +49,8 @@ def build(conn, rid: int, today: date | None = None) -> dict:
     }
     for r in sections["held"]:
         r["days_left"] = (date.fromisoformat(r["hold_until"]) - today).days if r["hold_until"] else None
+    from app import ad_audiences
+    tasks = [{k: t[k] for k in ("title", "in_source", "status", "done_by", "done_at", "note")} for t in ad_audiences.tasks(conn, rid)]
     suppression = conn.execute("SELECT COUNT(*) FROM suppression WHERE request_id = ?", (rid,)).fetchone()[0]
     return {
         "request": {"id": req["id"], "email": req["email"], "type": req["request_type"], "channel": req["channel"],
@@ -56,7 +58,7 @@ def build(conn, rid: int, today: date | None = None) -> dict:
                     "approved_by": req["approved_by"], "other_addresses": len(db.identifiers(req)) - 1,
                     "open_point": req["needs_attention"]},
         "found": len(rows), "counts": {k: len(v) for k, v in sections.items()}, "sections": sections,
-        "suppression_entries": suppression,
+        "suppression_entries": suppression, "tasks": tasks,
         "audit": [{"at": e["at"], "actor": e["actor"], "action": e["action"], "detail": e["detail"]} for e in events],
         "as_of": today.isoformat(),
     }
@@ -91,6 +93,13 @@ def to_markdown(rep: dict) -> str:
                 _table(s["redacted"], base + [("Check by hand", lambda r: r["note"])])]
     if s["manual"]:
         out += ["## Left for a person to do by hand", "", MANUAL_HELP, "", _table(s["manual"], base + [("Plan", lambda r: r["plan"])])]
+    if rep.get("tasks"):
+        out += ["## Ad platforms (tracked manual tasks)", "",
+                "HubSpot source lists first, then each platform by hand. Google website remarketing lists cannot remove one "
+                "person; membership ends when the list duration runs out.", "",
+                _table(rep["tasks"], [("Task", lambda t: t["title"]), ("On a source list", lambda t: t["in_source"]),
+                                      ("Status", lambda t: t["status"]), ("By", lambda t: t["done_by"]),
+                                      ("On", lambda t: (t["done_at"] or "")[:10]), ("Note", lambda t: t["note"])])]
     if s["not_ticked"]:
         out += ["## Found but not touched (not ticked by the reviewer)", "",
                 "Usually uncertain matches (a shared phone number, a +tag address). Nothing was changed.", "",

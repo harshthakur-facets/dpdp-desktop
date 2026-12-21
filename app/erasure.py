@@ -242,6 +242,11 @@ def erase(conn, rid: int, actor: str, connectors=None) -> dict:
                 if "@" in em and em not in pre_owner_emails:
                     pre_owner_emails.append(em)
 
+    # 2a. Ad platforms: take the person off the HubSpot ad-sync lists FIRST (or the next sync re-adds them), and open a
+    #     tracked manual task per platform. Done before the records change, while list memberships can still be read.
+    from app import ad_audiences
+    ad_audiences.handle_sources(conn, rid, items, connectors)
+
     # 2. Act, one record at a time, only on records a person ticked.
     counts: dict[str, int] = {}
     failures = 0
@@ -326,6 +331,10 @@ def close(conn, rid: int, actor: str) -> None:
         _require(req, "discovered")  # access requests close once the person has the list
     else:
         _require(req, "erased")
+        from app import ad_audiences
+        n_open = ad_audiences.open_count(conn, rid)
+        if n_open:
+            raise StepError(f"{n_open} ad platform task(s) are still open: record each one before closing")
     held = conn.execute("SELECT COUNT(*) FROM holds WHERE request_id = ? AND status = 'held'", (rid,)).fetchone()[0]
     db.set_status(conn, rid, "closed")
     db.audit(conn, rid, actor, "request_closed", {"records_still_held": held})

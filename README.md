@@ -112,6 +112,24 @@ The database is the file `erasure_desk.db`, created on first run. Delete it to s
 5. A self-service "remove my data" page with an email one-time code.
 
 
+## Ad platforms: Google, LinkedIn, Meta (`app/ad_audiences.py`)
+
+No ad account is connected, on purpose: that waits until whoever runs the ads has been consulted. What the desk does:
+
+1. **Source list first.** During erase, before any record changes, the person's HubSpot contacts are taken off every
+   list that syncs to an ad platform (a list with a `platform` set). Otherwise the next sync puts them straight back.
+   Held contacts stay in HubSpot (restricted), so this matters even when nothing is deleted. Lists that feed no ad
+   platform are left alone. The live HubSpot connector cannot do this yet, so with it the source step stays an open
+   manual task.
+2. **One tracked task per platform** (Google, LinkedIn, Meta) on the request page, with what to do and whether the person
+   was on a source list for it. A platform task cannot be recorded until the source step is done.
+3. **No close while a task is open.** Each task is recorded "done" or "not applicable" by a named person with a short
+   note (no email addresses). The tasks appear in the report.
+
+Platform limits worth knowing: Google website remarketing lists cannot remove one person (membership ends with the
+list's duration, max 540 days); LinkedIn contact-list audiences must be re-uploaded without the person; Meta and Google
+Customer Match can remove one person.
+
 ## Locked vault (held records)
 
 Records held under legal retention are sealed: discovery skips them and the Held records page shows only a pointer.

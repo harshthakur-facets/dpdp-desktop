@@ -135,7 +135,7 @@ class HubSpotMockConnector(Connector):
         """Searches every field of every record for the email or phone, not just the places discover() looks."""
         hits = []
         for coll, recs in self._load().items():
-            if coll.startswith("_"):
+            if coll.startswith("_") or coll == "lists":
                 continue
             for rec in recs:
                 if record_mentions(rec, email, phone):
@@ -170,6 +170,33 @@ class HubSpotMockConnector(Connector):
                 self._save(data)
                 return "held"
         return "not_found"
+
+    # --- ad-sync lists (the source of ad audiences) -------------------------------------
+    def _contact_ids(self, pointers) -> set:
+        return {p.split("/", 1)[1] for p in pointers if p.startswith("hubspot:contact/")}
+
+    def audience_lists(self, pointers) -> dict:
+        """{platform: [list ids]} the given contacts are on. Lists with no 'platform' do not feed ads and are ignored."""
+        ids, out = self._contact_ids(pointers), {}
+        for lst in self._load().get("lists", []):
+            if lst.get("platform") and ids & set(lst.get("contact_ids", [])):
+                out.setdefault(lst["platform"], []).append(lst["id"])
+        return out
+
+    def remove_from_audience_lists(self, pointers) -> dict:
+        """Takes the contacts off every ad-sync list. Other lists and other members are left as they are.
+        Returns {platform: memberships removed}."""
+        data, ids, out = self._load(), self._contact_ids(pointers), {}
+        for lst in data.get("lists", []):
+            if not lst.get("platform"):
+                continue
+            keep = [c for c in lst.get("contact_ids", []) if c not in ids]
+            if len(keep) != len(lst.get("contact_ids", [])):
+                out[lst["platform"]] = out.get(lst["platform"], 0) + len(lst["contact_ids"]) - len(keep)
+                lst["contact_ids"] = keep
+        if out:
+            self._save(data)
+        return out
 
     # --- erase (mock) ----------------------------------------------------------
     def erase(self, pointer: str, action: str, email: str, phone: str | None) -> str:

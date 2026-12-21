@@ -15,5 +15,11 @@
     {"id": "n1", "contact_id": "101", "company": "Acme Cloud", "body": "Reply from prospect: please send pricing."},
     {"id": "n2", "contact_id": null, "company": "Acme Cloud", "body": "Account plan. Main contact asha.rao@example.com, backup dina.shah@example.com."},
     {"id": "n3", "contact_id": "105", "company": "Initech", "body": "Asked to be contacted next quarter."}
+  ],
+  "lists": [
+    {"id": "L1", "name": "Google Ads - Customer Match (prospects)", "platform": "google", "contact_ids": ["101", "102", "104"]},
+    {"id": "L2", "name": "LinkedIn Ads - Matched Audience (ICP)", "platform": "linkedin", "contact_ids": ["101", "103"]},
+    {"id": "L3", "name": "Meta - Custom Audience (retargeting)", "platform": "meta", "contact_ids": ["102", "104"]},
+    {"id": "L4", "name": "Webinar attendees (not synced to ads)", "contact_ids": ["101", "105"]}
   ]
 }
