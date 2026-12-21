@@ -2,6 +2,7 @@
 
     python -m testbed.hubspot_live_seed            # fetch text datasets (cached), then seed; safe to run again
     python -m testbed.hubspot_live_seed --wipe     # archive every record this script created
+    python -m testbed.hubspot_live_seed --refresh  # after a hunt: reset to the seeded state (re-creates what was erased)
     python -m testbed.hubspot_live_seed --dry-run  # build the data and print counts, no HubSpot calls
 
 Needs, in your terminal (never in a file in the repo):
@@ -376,14 +377,23 @@ def seed(hs: HS, contacts: dict, eng: list) -> dict:
     return st
 
 
+TYPE_OF = {"n": "notes", "t": "tasks", "cl": "calls", "e": "emails", "m": "meetings", "c": "contacts"}
+
+
+def _typ(key: str) -> str:
+    return TYPE_OF[key.split("_")[0]]
+
+
 def wipe(hs: HS, engagements_only: bool = False) -> None:
     st = load_state()
-    for key, rid in sorted(st["ids"].items()):
+    by_type: dict[str, list[str]] = {}
+    for key, rid in st["ids"].items():
         if key in st["archived"] or (engagements_only and key.startswith("c_")):
             continue
-        typ = "contacts" if key.startswith("c_") else {"n": "notes", "t": "tasks", "cl": "calls", "e": "emails",
-                                                       "m": "meetings"}[key.split("_")[0]]
-        hs.req("DELETE", f"/crm/v3/objects/{typ}/{rid}", ok404=True)
+        by_type.setdefault(_typ(key), []).append(rid)
+    for typ, rids in by_type.items():
+        for i in range(0, len(rids), 100):
+            hs.req("POST", f"/crm/v3/objects/{typ}/batch/archive", {"inputs": [{"id": r} for r in rids[i:i + 100]]})
     if engagements_only:
         st["ids"] = {k: v for k, v in st["ids"].items() if k.startswith("c_")}
         st["archived"] = [k for k in st["archived"] if k.startswith("c_")]
@@ -393,10 +403,34 @@ def wipe(hs: HS, engagements_only: bool = False) -> None:
     print("archived the seeded records")
 
 
+def refresh(hs: HS) -> None:
+    """Put the account back to the seeded state after a hunt: archive every seeded activity (some were redacted or
+    deleted), forget contacts that were erased, clear holds. The next seed() recreates what is missing."""
+    wipe(hs, engagements_only=True)
+    st = load_state()
+    keys = [k for k in st["ids"] if k not in st["archived"]]
+    alive: dict[str, dict] = {}
+    for i in range(0, len(keys), 100):
+        chunk = keys[i:i + 100]
+        res = hs.req("POST", "/crm/v3/objects/contacts/batch/read", {
+            "inputs": [{"id": st["ids"][k]} for k in chunk], "properties": ["erasure_desk_hold"]})
+        alive.update({str(r["id"]): r.get("properties") or {} for r in res.get("results", [])})
+    gone = [k for k in keys if st["ids"][k] not in alive]
+    for k in gone:
+        del st["ids"][k]
+    held = [st["ids"][k] for k in keys if k not in gone and alive[st["ids"][k]].get("erasure_desk_hold")]
+    if held:
+        hs.req("POST", "/crm/v3/objects/contacts/batch/update", {"inputs": [
+            {"id": r, "properties": {"erasure_desk_hold": "", "erasure_desk_hold_until": ""}} for r in held]})
+    save_state(st)
+    print(f"refresh: {len(gone)} erased contacts will be recreated, {len(held)} holds cleared")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--wipe", action="store_true")
     ap.add_argument("--wipe-engagements", action="store_true", help="archive seeded notes/tasks/calls/emails/meetings only")
+    ap.add_argument("--refresh", action="store_true", help="after a hunt: reset to the seeded state, then seed")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--fillers", type=int, default=300)
     a = ap.parse_args()
@@ -411,7 +445,10 @@ def main() -> None:
     print(f"built {len(contacts)} contacts, " + ", ".join(f"{n} {t}" for t, n in sorted(by.items())))
     if a.dry_run:
         return
-    seed(HS(), contacts, eng)
+    hs = HS()
+    if a.refresh:
+        refresh(hs)
+    seed(hs, contacts, eng)
 
 
 if __name__ == "__main__":
