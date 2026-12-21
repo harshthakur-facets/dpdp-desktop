@@ -1,16 +1,28 @@
-"""Ad platforms (Google, LinkedIn, Meta): the erasure steps a person does by hand, tracked here.
+"""Ad platforms (LinkedIn, Meta, Google, OpenAI): the erasure steps a person does by hand, tracked here.
 
-Why manual: Facets has no reviewed connector to any ad account yet, and who runs the ads is still to be confirmed. Until
-then the desk does the one part it can reach and tracks the rest:
+What is known (from the person who runs the ads, as relayed by harsh on 2026-12-21):
+  * Ads run, or ran, on LinkedIn (about a month, still running), Meta, OpenAI (about 7 days, shut) and Google (about 10
+    days, shut). Two campaigns on each: India and US.
+  * They target high and medium ICP-fit ACCOUNTS (companies) chosen from Outrider's research, filtered by department and
+    seniority above manager. The audiences are STATIC company lists, exported from HubSpot and uploaded once, never
+    refreshed. An earlier campaign used a dynamic list synced to HubSpot (company or contact based: unknown).
+  * No names, emails or phone numbers are held in the ad platforms; only aggregate clicks and per-company impressions.
+  * There is no opt-out procedure, and nobody has asked for one.
+So for a person's erasure the ad platforms should hold nothing personal. The desk keeps a light safeguard anyway, because
+that is a statement about today, not a guarantee, and a contact-based list could exist (the old dynamic one, or a future
+one):
 
-  1. Source list first. Ad audiences are refreshed from HubSpot lists. If the person stays on a synced list, the next
-     sync puts them straight back. So the person's contacts are taken off every ad-sync list in HubSpot during erase
-     (held contacts stay in HubSpot, restricted, so this matters even though they are not deleted). A store that cannot
-     do this gets an open manual task for it instead.
-  2. One tracked task per platform: refresh or delete the audience there. A platform task cannot be marked done while
-     the source step is open.
-  3. An erasure request cannot be closed while any of these tasks is open. Each finished task records who did it, when,
-     and a short note of what was done (no email addresses in the note).
+  1. HubSpot source list. If any HubSpot list that feeds ads is contact-based, the person is taken off it during erase
+     (held contacts stay in HubSpot, restricted, so this matters even when nothing is deleted). A store that cannot do
+     this gets an open manual task. With company lists only, a person records "company lists only".
+  2. One tracked task per platform. The usual answer is "company lists only": check whether the person's COMPANY is on
+     an uploaded list (it is the company that is targeted; no person-level delete is needed) and that no list holds
+     names, emails or phones. If a contact-based list is found, remove the person and record "done".
+  3. An erasure request cannot be closed while any of these tasks is open. Each task records who, when and a short note
+     (no email addresses in the note).
+
+Separate from any one person: the uploaded company lists stay on each platform until deleted. The Google, OpenAI and Meta
+campaigns are shut, so their lists can be deleted now; LinkedIn's when its campaign ends (see the data map).
 
 What each platform allows (checked 2026-12-21; confirm before relying on it):
   Google    Customer Match lists: remove the person (Audience manager upload "remove", or the API's OfflineUserDataJob
@@ -19,38 +31,50 @@ What each platform allows (checked 2026-12-21; confirm before relying on it):
             duration in the note.
   LinkedIn  A contact-list (CSV) audience cannot be edited per person: re-upload the list without the person, or delete
             the audience. Streamed (DMP API) audiences can remove a person. LinkedIn deletes uploaded list data within
-            30 days and unused audiences within 90.
+            30 days and unused audiences within 90. Company-list audiences hold no person.
   Meta      Customer-list custom audiences: remove the person (Ads Manager or DELETE /{audience_id}/users; it can also
             remove from every custom audience in the ad account). Website (pixel) audiences expire with their retention
             window (max 180 days).
+  OpenAI    Not checked: how a list is removed or what it keeps is unknown. Ask the ad owner.
 """
 
 from __future__ import annotations
 
 from app import db
 
+COMPANY_ONLY = ("Company-level lists only: the platform shows ads to companies (and a seniority filter), so it holds no "
+                "personal data about this person. Check that the person's company is on an uploaded list, and that no "
+                "list holds names, emails or phone numbers.")
 PLATFORMS = {
-    "google": ("Google Ads", [
-        "Open Google Ads > Tools > Audience manager > Your data segments.",
-        "For each Customer Match list fed from HubSpot: remove the person (upload a remove file, or let the next HubSpot "
-        "sync run now that they are off the source list, and check the list size dropped).",
-        "Website remarketing lists cannot remove one person: note each list's membership duration (max 540 days) in the note.",
+    "google": ("Google Ads (campaign shut)", [
+        COMPANY_ONLY,
+        "If you find a Customer Match list built from contacts: Audience manager > Your data segments, remove the person "
+        "(upload a remove file) and check the list size dropped. Record 'Done'.",
+        "Website remarketing lists cannot remove one person: note each list's membership duration (max 540 days).",
     ]),
-    "linkedin": ("LinkedIn Campaign Manager", [
-        "Open Campaign Manager > Plan > Audiences.",
-        "For each contact-list audience: re-upload the list without the person (or let the HubSpot sync refresh it), or "
-        "delete the audience if it is no longer used.",
-        "Streamed (API) audiences: confirm the person was removed. Note which audiences were checked.",
+    "linkedin": ("LinkedIn Campaign Manager (campaign running)", [
+        COMPANY_ONLY,
+        "If you find a contact-list audience: Plan > Audiences, re-upload the list without the person or delete the "
+        "audience. Streamed (API) audiences: confirm the person was removed. Record 'Done'.",
     ]),
-    "meta": ("Meta Ads Manager", [
-        "Open Ads Manager > Audiences.",
-        "For each customer-list custom audience: remove the person (or let the HubSpot sync refresh it), and check the size.",
+    "meta": ("Meta Ads Manager (campaign shut)", [
+        COMPANY_ONLY,
+        "If you find a customer-list custom audience built from contacts: Ads Manager > Audiences, remove the person and "
+        "check the size. Record 'Done'.",
         "Website (pixel) audiences expire with their retention window (max 180 days): note the window.",
+    ]),
+    "openai": ("OpenAI Ads (campaign shut)", [
+        COMPANY_ONLY,
+        "How OpenAI's ads manager removes a person from a list is not known. If a contact-based list exists, ask the ad "
+        "owner how to remove them and record what was done.",
     ]),
 }
 SOURCE = "hubspot_source"
-SOURCE_STEPS = ["In HubSpot, take the person's contact(s) off every list that syncs to an ad platform "
-                "(Marketing > Lists, filter by the person's record), and turn off ad sync on any held contact."]
+SOURCE_STEPS = ["Current ad lists are static company lists exported from HubSpot, so nothing here usually applies: record "
+                "'Company lists only'.",
+                "If any HubSpot list that feeds an ad platform is contact-based (the earlier dynamic list may have been), take "
+                "the person's contact(s) off it (Marketing > Lists, filter by the person's record) and turn off ad sync on any "
+                "held contact. Record 'Done'."]
 # Other manual steps a connector can ask for during erase, tracked the same way (keyed by the connector's task name).
 EXTRA = {
     "hubspot_optout": ("HubSpot: opt the held contact out of all email", [
@@ -59,6 +83,9 @@ EXTRA = {
         "or switch on ERASURE_DESK_HUBSPOT_OPTOUT=api with the communication_preferences.write scope.",
     ]),
 }
+# done: removed from a contact-based list. company_lists_only: only company-level lists, nothing personal held.
+# not_applicable: no campaign or account on that platform.
+OUTCOMES = ("done", "company_lists_only", "not_applicable")
 AUTO_ACTOR = "erasure-desk"
 MIN_NOTE = 10
 
@@ -102,7 +129,7 @@ def handle_sources(conn, rid: int, items, connectors: dict) -> dict:
     if SOURCE not in prev:
         conn.execute("INSERT INTO manual_tasks (request_id, platform, title, in_source, status, created_at, done_by, done_at, note) "
                      "VALUES (?,?,?,?,?,?,?,?,?)",
-                     (rid, SOURCE, "HubSpot: take the person off ad-sync lists", None,
+                     (rid, SOURCE, "HubSpot: take the person off any contact-based ad list", None,
                       "done" if source_done else "open", db.now(),
                       AUTO_ACTOR if source_done else None, db.now() if source_done else None, source_note or None))
     elif source_done and prev[SOURCE]["status"] == "open":
@@ -111,7 +138,7 @@ def handle_sources(conn, rid: int, items, connectors: dict) -> dict:
     for p, (title, _) in PLATFORMS.items():
         if p not in prev:
             conn.execute("INSERT INTO manual_tasks (request_id, platform, title, in_source, status, created_at) VALUES (?,?,?,?,?,?)",
-                         (rid, p, f"{title}: refresh or delete the audience", platforms_in[p], "open", db.now()))
+                         (rid, p, f"{title}: check for personal data in the audience", platforms_in[p], "open", db.now()))
         elif prev[p]["in_source"] == "unknown" and platforms_in[p] != "unknown":
             conn.execute("UPDATE manual_tasks SET in_source = ? WHERE id = ?", (platforms_in[p], prev[p]["id"]))
     db.audit(conn, rid, AUTO_ACTOR, "ad_audiences_prepared",
@@ -148,8 +175,8 @@ def complete(conn, task_id: int, actor: str, note: str, outcome: str = "done") -
         raise TaskError("no such task")
     if t["status"] != "open":
         raise TaskError("this task is already recorded")
-    if outcome not in ("done", "not_applicable"):
-        raise TaskError("outcome must be 'done' or 'not_applicable'")
+    if outcome not in OUTCOMES:
+        raise TaskError("outcome must be one of: " + ", ".join(OUTCOMES))
     actor = (actor or "").strip().lower()
     if not actor or actor in RESERVED_APPROVERS or actor == AUTO_ACTOR:
         raise TaskError("say who did it: a named person")
@@ -158,7 +185,7 @@ def complete(conn, task_id: int, actor: str, note: str, outcome: str = "done") -
         raise TaskError(f"write at least {MIN_NOTE} characters on what was done (which audiences, list duration)")
     if "@" in note:
         raise TaskError("leave email addresses out of the note: it is kept with the request")
-    if t["platform"] in PLATFORMS:
+    if t["platform"] in PLATFORMS and outcome == "done":   # removing a person from a contact list: source list first
         src = conn.execute("SELECT status FROM manual_tasks WHERE request_id = ? AND platform = ?",
                            (t["request_id"], SOURCE)).fetchone()
         if src is not None and src["status"] == "open":

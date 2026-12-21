@@ -74,7 +74,7 @@ def test_full_erasure_flow(client):
     assert is_suppressed(conn, "ASHA.RAO@example.com")
     actions = [e["action"] for e in conn.execute("SELECT action FROM audit_events WHERE request_id = ?", (rid,))]
     assert actions == ["request_received", "identity_verified"] + ["discovery_ran"] * 4 + ["jump_ran"] + [
-        "erasure_approved", "ad_audiences_prepared", "erase_ran", "name_left_in_text", "needs_attention", "verify_passed", "suppression_added"] + ["manual_task_recorded"] * 3 + ["request_closed"]
+        "erasure_approved", "ad_audiences_prepared", "erase_ran", "name_left_in_text", "needs_attention", "verify_passed", "suppression_added"] + ["manual_task_recorded"] * 4 + ["request_closed"]
 
 
 def test_access_request_cannot_be_erased(client):

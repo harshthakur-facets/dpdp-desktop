@@ -126,23 +126,36 @@ sent by a person outside the desk.
 The data map page (`/data-map`, source `app/data_map.py`) holds one short entry per store. Longer findings behind an
 entry go in `docs/data-map-detail.md`, same v/i/u marks. It has the website, forms and tag audit (2026-12-21).
 
-## Ad platforms: Google, LinkedIn, Meta (`app/ad_audiences.py`)
+## Ad platforms: LinkedIn, Meta, Google, OpenAI (`app/ad_audiences.py`)
 
-No ad account is connected, on purpose: that waits until whoever runs the ads has been consulted. What the desk does:
+What the person who runs the ads said (2026-12-21): ads run, or ran, on LinkedIn (about a month, still running), Meta,
+OpenAI (about 7 days, shut) and Google (about 10 days, shut), two campaigns each (India, US). They target high and medium
+ICP-fit **accounts** from Outrider's research, with a department and seniority filter. The audiences are **static
+company lists** exported from HubSpot and uploaded once; no refresh. An earlier campaign used a dynamic list synced to
+HubSpot (company or contact based: unknown). No names, emails or phone numbers are held in the platforms, only aggregate
+clicks and per-company impressions. There is no opt-out procedure and nobody has asked.
 
-1. **Source list first.** During erase, before any record changes, the person's HubSpot contacts are taken off every
-   list that syncs to an ad platform (a list with a `platform` set). Otherwise the next sync puts them straight back.
-   Held contacts stay in HubSpot (restricted), so this matters even when nothing is deleted. Lists that feed no ad
-   platform are left alone. The live HubSpot connector cannot do this yet, so with it the source step stays an open
-   manual task.
-2. **One tracked task per platform** (Google, LinkedIn, Meta) on the request page, with what to do and whether the person
-   was on a source list for it. A platform task cannot be recorded until the source step is done.
-3. **No close while a task is open.** Each task is recorded "done" or "not applicable" by a named person with a short
-   note (no email addresses). The tasks appear in the report.
+So the ad platforms should hold nothing personal about one person, and the desk keeps the check light but real, in case
+a contact-based list is ever found. No ad account is connected. On an erasure:
 
-Platform limits worth knowing: Google website remarketing lists cannot remove one person (membership ends with the
-list's duration, max 540 days); LinkedIn contact-list audiences must be re-uploaded without the person; Meta and Google
-Customer Match can remove one person.
+1. **HubSpot source list.** If a contact-based HubSpot list feeds ads, the person's contact is taken off it before any
+   record changes (automatic where the connector supports it; the live HubSpot connector cannot yet, so the task stays
+   open). With company lists only, a person records **Company lists only**.
+2. **One tracked task per platform** (LinkedIn, Meta, Google, OpenAI) on the request page. The usual answer is
+   **Company lists only**: check that the person's company is on an uploaded list, and that no list holds names, emails
+   or phones. If a contact-based list turns up, remove the person and record **Done** (that needs the source step
+   first). **Not applicable** if there is no campaign or account.
+3. **No close while a task is open.** Each task is recorded by a named person with a short note (no email addresses), and
+   appears in the report.
+
+Separate from any one person, the uploaded company lists are still on each platform: the Google, OpenAI and Meta
+campaigns are shut, so those lists can be deleted now, and LinkedIn's when its campaign ends. This is listed as a decision
+in the data map. Unknown and not covered by that conversation: the old dynamic list, pixels and RB2B (see the website
+audit), where the export file sits, and how OpenAI removes anything.
+
+Platform limits worth knowing if a contact-based list is found: Google website remarketing lists cannot remove one person
+(membership ends with the list's duration, max 540 days); LinkedIn contact-list audiences must be re-uploaded without the
+person; Meta and Google Customer Match can remove one person.
 
 ## Locked vault (held records)
 

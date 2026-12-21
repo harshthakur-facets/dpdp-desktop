@@ -141,6 +141,10 @@ def run_discovery(conn, request_id: int, actor: str, connectors=None) -> int:
     if stats.get("unsearched"):
         db.audit(conn, request_id, actor, "search_incomplete", {"not_searched": stats["unsearched"]})
         db.flag(conn, request_id, "the search is incomplete: " + stats["unsearched"])
+    elif (req["needs_attention"] or "").startswith("the search is incomplete"):
+        # a clean re-search: the old banner no longer applies
+        conn.execute("UPDATE requests SET needs_attention = NULL WHERE id = ?", (request_id,))
+        db.audit(conn, request_id, actor, "search_incomplete_cleared", {"note": "the re-search covered every part it needs"})
     db.audit(conn, request_id, actor, "jump_ran", {k: (v if not isinstance(v, list) or k == "notes" else len(v)) for k, v in stats.items()})
     if req["status"] in ("received", "verified", "discovered"):
         db.set_status(conn, request_id, "discovered")

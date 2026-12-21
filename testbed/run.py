@@ -173,7 +173,7 @@ def run(data_dir: Path, work_dir: Path, out_dir: Path, today: date | None = None
                     close_blocked.append((p["key"], True))
                 tasks = ad_audiences.tasks(conn, rid)
                 src = [t for t in tasks if t["platform"] == ad_audiences.SOURCE]
-                if not (src and src[0]["status"] == "done" and len(tasks) == 4):
+                if not (src and src[0]["status"] == "done" and len(tasks) == 5):
                     task_errors.append(f"{p['key']}: source step not done automatically or tasks missing")
                 for t in tasks:
                     if t["status"] == "open":
@@ -190,7 +190,7 @@ def run(data_dir: Path, work_dir: Path, out_dir: Path, today: date | None = None
                  f"none of the {len(close_blocked)} erased requests could close while its ad platform tasks were open",
                  str([k for k, b in close_blocked if not b]))
         ck.check(close_blocked and not task_errors, "each erasure took the person off the HubSpot source lists first and opened "
-                 "one tracked task per ad platform (Google, LinkedIn, Meta)", "; ".join(task_errors[:3]))
+                 "one tracked task per ad platform (LinkedIn, Meta, Google, OpenAI)", "; ".join(task_errors[:3]))
         V.check_lists(ck, cases, lists_before, V.lists_of(connectors), approved)
         ck.check(not errors, f"all {sum(1 for p in cases['personas'] if p['approve'])} approved requests erased and verified cleanly",
                  "; ".join(f"{k}: {v}" for k, v in errors.items()))

@@ -514,3 +514,33 @@ def test_a_filter_hubspot_refuses_is_isolated_and_named_not_fatal(monkeypatch):
         assert not any("priya.nair@" in g for g in c.search_gaps)                                          # no address in the plan
     finally:
         srv.stop()
+
+
+def test_a_clean_research_clears_the_incomplete_banner_and_the_notes_stay_visible(monkeypatch, tmp_path):
+    monkeypatch.setattr("app.db.DB_PATH", str(tmp_path / "b.db"))
+    monkeypatch.setenv("ERASURE_DESK_HUBSPOT_SETTLE_SECONDS", "0")
+    hs, srv, c, _ = _live_on_dummy(monkeypatch, "dummy-sandbox-full", unreadable=("meetings",), search_per_second=1000)
+    try:
+        from fastapi.testclient import TestClient
+        from app import db, erasure
+        from app.discovery import run_discovery
+        from app.main import app
+        me = _person(hs, "priya.nair@example.com")
+        conn = db.connect()
+        rid = db.create_request(conn, "priya.nair@example.com", None, "dashboard", "erasure", "t")
+        erasure.verify_identity(conn, rid, "t", "replied from the same address")
+        run_discovery(conn, rid, "t", [c])
+        assert "incomplete" in db.get_request(conn, rid)["needs_attention"]
+        page = TestClient(app).get(f"/requests/{rid}").text
+        assert "<b>Needs a person:</b>" in page and "could not be searched" in page
+        assert "bodies of emails" in page and "recycling bin" in page      # visible text, not only in the audit log
+        hs.unreadable.clear()                                               # the scope is back: search again
+        run_discovery(conn, rid, "t", [c])
+        assert db.get_request(conn, rid)["needs_attention"] is None
+        page = TestClient(app).get(f"/requests/{rid}").text
+        assert "<b>Needs a person:</b>" not in page         # the banner is gone (the audit log keeps its history)
+        assert "bodies of emails" in page and "recycling bin" in page      # the permanent notes remain
+        assert any(e["action"] == "search_incomplete_cleared" for e in conn.execute("SELECT action FROM audit_events"))
+        assert me
+    finally:
+        srv.stop()

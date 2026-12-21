@@ -52,6 +52,12 @@
 {%- endmacro %}
 <div class="card">
   <h3>What we found ({{ items|length }})</h3>
+  {% if guard.notes or (guard.gaps and not (req.status == "discovered" and req.request_type == "erasure")) %}
+  <div class="card" style="border-color:#d4a72c">
+    {% if guard.notes %}<b>What this search cannot see:</b><ul style="margin:4px 0 8px 16px; padding:0">{% for n in guard.notes %}<li>{{ n }}</li>{% endfor %}</ul>{% endif %}
+    {% if guard.gaps and not (req.status == "discovered" and req.request_type == "erasure") %}<b>The search had gaps:</b><ul style="margin:4px 0 0 16px; padding:0">{% for g in guard.gaps %}<li>{{ g }}</li>{% endfor %}</ul>{% endif %}
+  </div>
+  {% endif %}
   {% if items %}
   {% set reviewing = req.status == "discovered" and req.request_type == "erasure" %}
   {% if reviewing %}<form method="post" action="/requests/{{ req.id }}/approve">{% endif %}
@@ -74,7 +80,6 @@
     {% if guard.weak_identity %}<p class="error"><b>Identity is not proven by the sender's address.</b> Nothing matched the address the request came from. Confirm who is asking before ticking anything.</p>{% endif %}
     {% if guard.gaps %}<div class="error"><b>The search has gaps:</b><ul>{% for g in guard.gaps %}<li>{{ g }}</li>{% endfor %}</ul>
       <label><input type="checkbox" name="ack_gaps" value="1" style="width:auto"> I understand some records may not be listed and I will check by hand</label></div>{% endif %}
-    {% if guard.notes %}<div class="muted"><b>What this search cannot see:</b><ul>{% for n in guard.notes %}<li>{{ n }}</li>{% endfor %}</ul></div>{% endif %}
     <p class="muted">{{ guard.notice }}</p>
     <label>How you confirmed it is the same person (needed when the match is uncertain or you tick an uncertain record)</label>
     <input name="reason" placeholder="e.g. called the number on file, checked ID" autocomplete="off">
@@ -95,8 +100,8 @@
 {% if tasks %}
 <div class="card">
   <h3>Ad platforms: tracked manual tasks</h3>
-  <p class="muted">No connector to any ad account yet. The HubSpot source lists come first (or the next sync adds the person back),
-  then each platform by hand. The request cannot be closed while a task is open.</p>
+  <p class="muted">No connector to any ad account. Facets' ad audiences are company lists, so the usual answer is "Company lists
+  only" after a quick check; remove the person only if a contact-based list turns up. The request cannot be closed while a task is open.</p>
   <table>
     <tr><th>Task</th><th>On a source list?</th><th>What to do</th><th>Status</th></tr>
     {% for t in tasks %}
@@ -106,7 +111,8 @@
           <form method="post" action="/requests/{{ req.id }}/tasks/{{ t.id }}">
             <input name="done_by" placeholder="who did it" autocomplete="off">
             <input name="note" placeholder="what was done (audiences, list duration); no emails" autocomplete="off">
-            <button class="btn" name="outcome" value="done">Done</button>
+            <button class="btn" name="outcome" value="company_lists_only">Company lists only</button>
+            <button class="btn" name="outcome" value="done">Done (removed)</button>
             <button class="btn" name="outcome" value="not_applicable">Not applicable</button>
           </form>
         {% else %}<b>{{ t.status.replace("_", " ") }}</b> by {{ t.done_by }} on {{ (t.done_at or "")[:10] }}<br><span class="muted">{{ t.note or "" }}</span>{% endif %}</td></tr>
