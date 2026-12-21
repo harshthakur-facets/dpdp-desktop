@@ -1,0 +1,10 @@
+# Works on Python 3.9 or newer (the python3 that ships with macOS is fine)
+fastapi>=0.100
+pymongo>=4.6
+mongomock>=4.1
+uvicorn>=0.23
+jinja2>=3.1
+python-multipart>=0.0.6
+# for tests
+httpx>=0.24
+pytest>=7

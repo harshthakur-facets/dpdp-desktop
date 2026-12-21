@@ -1,0 +1,34 @@
+# Python
+.venv/
+.venv*/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Local databases, vaults and runtime state (may hold personal data)
+*.db
+*.sqlite
+*.sqlite3
+vault/
+work/
+data/
+inbox/
+!mock_data/inbox/
+mock_data/*_state.json
+mock_data/hubspot_state.json
+testbed/out/
+testbed/work/
+testbed/data/
+
+# Secrets and local settings
+.env
+.env.*
+*.pem
+*.key
+settings.json
+*token*
+
+# Misc outputs
+*.log
+*.zip
+.DS_Store
