@@ -4,6 +4,7 @@
     python -m testbed.hubspot_e2e --quick         # under a minute: skips the 650-record volume case
     python -m testbed.hubspot_e2e --chaos 0.1     # 1 answer in 10 is a 429 or a 502, on purpose
     python -m testbed.hubspot_e2e --strict-tokens # pessimistic text search: full addresses inside text do not match
+    python -m testbed.hubspot_e2e --minimal-held-copy  # ERASURE_DESK_HELD_COPY=minimal: held records cut to the whitelist
 
 What it does, for each invented person in testbed/hubspot_dummy/seed.py: opens a request, verifies it, searches HubSpot
 through the real connector over real HTTP, lets a pretend human approve exactly what was pre-ticked, erases (holds the
@@ -310,6 +311,114 @@ def run(quick: bool = False, chaos: float = 0.0, strict_tokens: bool = False, bu
     return ck
 
 
+def run_minimal(min_interval: float = 0.25, out_dir: Path | None = None) -> Checks:
+    """ERASURE_DESK_HELD_COPY=minimal through the real connector: held HubSpot records are cut down to the whitelist in
+    app/minimise.py, the same rule the mock connectors follow. Asha (linked calls, email, meeting, task, note, plus shared
+    company records) and Farid (found by his secondary address) go through erase and the hold timer."""
+    refuse_if_real()
+    saved = {k: os.environ.get(k) for k in ENV_KEYS + ("ERASURE_DESK_HELD_COPY",)}
+    tmp = tempfile.TemporaryDirectory()
+    from testbed.hubspot_dummy import runner
+    from testbed.hubspot_dummy.seed import CASES
+    from testbed.hubspot_dummy.server import DummyHubSpot
+    hs = DummyHubSpot()
+    srv = runner.start(hs)
+    ck = Checks()
+    started = time.time()
+    try:
+        from app import db, erasure, holds
+        from app.connectors.hubspot_live import HubSpotLiveConnector
+        from app.connectors.praxis_mongo import pseudonym
+        from app.discovery import run_discovery
+        db.DB_PATH = str(Path(tmp.name) / "e2e-minimal.db")
+        conn = db.connect()
+        _env(srv.url, "dummy-sandbox-full", writes=True)
+        os.environ["ERASURE_DESK_HELD_COPY"] = "minimal"
+        print(f"Dummy HubSpot at {srv.url}, held copies: minimal")
+        live = lambda: HubSpotLiveConnector(min_interval=min_interval)  # noqa: E731
+        objs = lambda: hs.snapshot()["objects"]  # noqa: E731
+        system = {"hs_object_id", "createdate", "lastmodifieddate", "hs_lastmodifieddate", "hs_searchable_calculated_phone_number"}
+        contact_keep = system | {"hs_email_optout", "erasure_desk_hold", "erasure_desk_hold_until", "erasure_desk_email_hash"}
+        cases = {"asha": ("101", {"calls/2001", "calls/2002", "emails/2101", "meetings/2201", "tasks/2301", "notes/3000"},
+                          {"notes/3001", "tasks/3002"}),
+                 "farid": ("106", {"calls/2004"}, set())}
+        start = objs()
+        for who, (cid, owned, redacted) in cases.items():
+            case = CASES[who]
+            print(f"\n{who}: {case['why']}")
+            before = objs()
+            rid = db.create_request(conn, case["email"], case.get("phone"), "dashboard", "erasure", "e2e")
+            erasure.verify_identity(conn, rid, "e2e", "replied from the same address")
+            run_discovery(conn, rid, "e2e", [live()])
+            items = conn.execute("SELECT * FROM manifest_items WHERE request_id = ?", (rid,)).fetchall()
+            ticked = [i["id"] for i in items if i["include_item"]]
+            try:
+                erasure.approve(conn, rid, "priya", "e2e", case["email"], include_ids=ticked, confirm_count=len(ticked),
+                                ack_gaps=True, second_approver="arun", reason="checked with the requester by phone")
+                counts = erasure.erase(conn, rid, "bot", [live()])
+            except Exception as e:
+                ck.check(False, f"{who}: erase and verify passed", f"{type(e).__name__}: {e}")
+                continue
+            ck.check(db.get_request(conn, rid)["status"] == "erased",
+                     f"{who}: erase ran and the re-check found nothing left ({', '.join(f'{k} {v}' for k, v in sorted(counts.items()))})")
+            after = objs()
+            props = {k: v for k, v in after["contacts"][cid]["properties"].items() if v not in (None, "")}
+            extra = sorted(set(props) - contact_keep)
+            ck.check(not extra, f"{who}: the held contact keeps only its id, dates, opt-out, hold tags and the email hash",
+                     ", ".join(extra))
+            main = (before["contacts"][cid]["properties"].get("email") or "").lower()
+            ck.check(props.get("erasure_desk_email_hash") == pseudonym(main) and "@" not in json.dumps(props),
+                     f"{who}: no address is left on the contact, only a keyed hash of the main one", str(props)[:160])
+            ck.check(props.get("erasure_desk_hold") == "true" and props.get("hs_email_optout") == "true",
+                     f"{who}: the contact is still tagged as held and opted out of email")
+            bad = []
+            for ref in sorted(owned):
+                t, i = ref.split("/")
+                left = {k: v for k, v in after[t][i]["properties"].items() if v not in (None, "") and k not in system}
+                if set(left) - {"hs_timestamp"}:
+                    bad.append(f"{ref}: {sorted(left)}")
+            ck.check(not bad, f"{who}: each linked activity keeps only its date (content, numbers and titles cut)", "; ".join(bad[:3]))
+            held = {r["pointer"] for r in conn.execute("SELECT pointer FROM holds WHERE request_id = ?", (rid,))}
+            want = {f"hubspot:contact/{cid}"} | {f"hubspot:{t[:-1]}/{i}" for t, i in (r.split("/") for r in owned)}
+            ck.check(want <= held, f"{who}: the contact and its {len(owned)} activities are held and tracked by the timer",
+                     ", ".join(sorted(want - held)))
+            for ref in sorted(redacted):
+                t, i = ref.split("/")
+                text = json.dumps(after[t][i]["properties"])
+                ck.check(case["email"] not in text.lower() and "[redacted]" in text,
+                         f"{who}: shared {ref} lost only the address (redact, not cut)", text[:160])
+            stray = _changed(before, after) - {f"contacts/{cid}"} - owned - redacted
+            ck.check(not stray, f"{who}: no other record in HubSpot changed", ", ".join(sorted(stray))[:200])
+        ck.check(not _changed(start, objs()) & {"contacts/102", "contacts/103"}, "Bhavin and Dina are untouched")
+        # The hold timer: everything here is past its year, so it is all deleted.
+        out = holds.run_due(conn, [live()], date(2028, 1, 1))
+        after = objs()
+        ck.check(all(c not in after["contacts"] for c in ("101", "106")), f"hold timer: both held contacts are permanently "
+                 f"deleted ({out['deleted']} held records)")
+        ck.limit("minimal mode: HubSpot's blocklist does not get the address", "the email is cleared when the copy is cut, so "
+                 "HubSpot's GDPR delete a year later has no address to blocklist; the Desk's suppression list keeps a hash. "
+                 "While held, a form submission from the same address creates a NEW contact instead of updating the held one")
+        ck.limit("minimal mode is checked against the dummy only", "real HubSpot has far more properties (and may refuse to "
+                 "clear some, such as hs_additional_emails): try it on the sandbox before relying on it")
+    finally:
+        srv.stop()
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        tmp.cleanup()
+    out_p = out_dir or ROOT / "out"
+    out_p.mkdir(parents=True, exist_ok=True)
+    p = sum(1 for r in ck.rows if r[0] == "PASS")
+    lines = ["# HubSpot connector, minimal held copies, against the dummy HubSpot", "",
+             f"{len(hs.log)} HTTP calls in {time.time() - started:.0f}s. **{p} passed, {ck.failed} failed.**", "",
+             "| Result | Check | Detail |", "| --- | --- | --- |"] + [f"| {r} | {w} | {d.replace('|', '/')} |" for r, w, d in ck.rows]
+    (out_p / "hubspot-e2e-minimal-report.md").write_text("\n".join(lines) + "\n")
+    print(f"\n{p} passed, {ck.failed} failed. Report: {out_p / 'hubspot-e2e-minimal-report.md'}")
+    return ck
+
+
 def _report(ck: Checks, out: Path, chaos, strict, quick, secs, calls, throttled) -> None:
     out.mkdir(parents=True, exist_ok=True)
     p = sum(1 for r in ck.rows if r[0] == "PASS")
@@ -331,7 +440,10 @@ def main():
     ap.add_argument("--chaos", type=float, default=0.0, help="share of answers turned into 429 or 502, 0 to 0.5")
     ap.add_argument("--strict-tokens", action="store_true", help="pessimistic text search")
     ap.add_argument("--burst", type=int, default=100, help="calls per 10 seconds the dummy allows per token")
+    ap.add_argument("--minimal-held-copy", action="store_true", help="check ERASURE_DESK_HELD_COPY=minimal instead")
     a = ap.parse_args()
+    if a.minimal_held_copy:
+        sys.exit(1 if run_minimal().failed else 0)
     ck = run(quick=a.quick, chaos=a.chaos, strict_tokens=a.strict_tokens, burst=a.burst)
     sys.exit(1 if ck.failed else 0)
 

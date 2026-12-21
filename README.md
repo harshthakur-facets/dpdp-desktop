@@ -203,7 +203,8 @@ It also models GDPR delete and the blocklist, 429s with HubSpot's headers and no
 | `crm.objects.companies.read` | read company associations (company notes are found by text search) |
 | `crm.objects.deals.read` | read deal associations |
 | `crm.objects.contacts.write` | hold (PATCH), redact notes and tasks, archive activities, GDPR delete |
-| `crm.schemas.contacts.write` | create the two hold properties, once |
+| `crm.schemas.contacts.write` | create the two hold properties, once (three in minimal mode) |
+| `crm.schemas.contacts.read` | only for minimal held copies: list contact properties so everything off the whitelist can be cleared |
 
 `GET /account-info/v3/details` needs no extra scope. If HubSpot grants the granular activity scopes to your app, add `crm.objects.notes.read/write`, `crm.objects.calls.read/write` and `crm.objects.tasks.read/write` too. They are harmless if unused.
 For a read-only first try, give only the three `.read` scopes. The dummy's `dummy-sandbox-readonly` token shows that writes then fail with a clear 403.
@@ -292,5 +293,19 @@ keyed hash in place of the email. Names, phones, addresses, job titles, message 
 Invoices and other billing or tax records, and processing-log rows, are never cut down.
 
 Cutting is irreversible, and Rule 8(3) says to retain the data, so `full` stays the default until you decide. Vault reads of a
-minimal copy only return the fields that are left. The live HubSpot connector does not minimise yet (the mock connectors do).
-Run `ERASURE_DESK_HELD_COPY=minimal python -m testbed.run` to see it on the test bed.
+minimal copy only return the fields that are left. Run `ERASURE_DESK_HELD_COPY=minimal python -m testbed.run` to see it on
+the test bed.
+
+**Live HubSpot in minimal mode** (`python -m testbed.hubspot_e2e --minimal-held-copy`, against the dummy only so far). The
+connector lists the type's properties, reads the record and clears every filled, writable property not on the whitelist:
+
+- Contacts keep the id, HubSpot's own dates, the email opt-out and the hold tags. The main email goes into a third custom
+  property, `erasure_desk_email_hash`, as a keyed hash (HubSpot's email field only takes a real address); the email,
+  secondary emails, name, phone, job title, company, LinkedIn URL and any custom fields are cleared.
+- Calls, emails, meetings, tasks and notes linked only to that contact keep their date and links; titles, bodies and
+  numbers are cleared, and they become holds the timer deletes. One also linked to another contact is left to a person.
+- Two side effects to know: when the contact is GDPR-deleted a year later, HubSpot has no address left to put on its
+  blocklist (the Desk's own suppression list still holds a hash), and while it is held, a form submission from the same
+  address creates a new contact instead of updating the held one.
+- Needs `crm.schemas.contacts.read` (to list properties) in addition to the scopes below. Not yet tried on a real
+  account, which has many more properties and may refuse to clear some (for example `hs_additional_emails`).

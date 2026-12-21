@@ -15,7 +15,8 @@ Safety rules in this file:
 
 Open points (see the design doc): HubSpot cannot truly "seal" a record, so lock() only opts a contact out of email and tags it
 (needs two custom contact properties, created on the first lock() by ensure_hold_properties()); archived (deleted) calls and
-notes stay recoverable in HubSpot's recycling bin for a while.
+notes stay recoverable in HubSpot's recycling bin for a while. With ERASURE_DESK_HELD_COPY=minimal, lock() also cuts held
+records down to the whitelist in app/minimise.py (checked against the dummy HubSpot only).
 
 Run end to end against the local dummy HubSpot (testbed/hubspot_dummy, python -m testbed.hubspot_e2e) on 21 Dec 2026.
 That run found and fixed: owner tasks quoting the address were missed; secondary emails were not searched; the first
@@ -46,6 +47,12 @@ TEXT_FIELDS = {"note": ["hs_note_body"], "task": ["hs_task_body", "hs_task_subje
 ACTIVITIES = {"calls": "call", "notes": "note", "emails": "email", "meetings": "meeting", "tasks": "task"}
 PLURAL = {v: k for k, v in ACTIVITIES.items()}
 MAX_RETRIES = 3
+# Minimal held copies (ERASURE_DESK_HELD_COPY=minimal, see app/minimise.py): the HubSpot names of the fields minimise.KEEP
+# keeps. "id" is the record id and "contact_id" the association, both kept anyway; "last_activity" is HubSpot's own
+# read-only lastmodifieddate. The email is kept only as a keyed hash, in a custom property, because HubSpot's email
+# property accepts only a real address.
+LIVE_NAME = {"date": "hs_timestamp", "hs_email_optout": "hs_email_optout", "email": "erasure_desk_email_hash"}
+HOLD_PROPS = {"erasure_desk_hold", "erasure_desk_hold_until", "erasure_desk_email_hash"}
 
 
 class HubSpotError(Exception):
@@ -265,7 +272,11 @@ class HubSpotLiveConnector(Connector):
         self._assert_sandbox_write()
         if self._props_ready:
             return
-        for name, label in (("erasure_desk_hold", "Erasure Desk hold"), ("erasure_desk_hold_until", "Erasure Desk hold until")):
+        from app import minimise
+        wanted = [("erasure_desk_hold", "Erasure Desk hold"), ("erasure_desk_hold_until", "Erasure Desk hold until")]
+        if minimise.mode() == "minimal":
+            wanted.append(("erasure_desk_email_hash", "Erasure Desk email (keyed hash)"))
+        for name, label in wanted:
             try:
                 self._request("POST", "/crm/v3/properties/contacts", json={
                     "name": name, "label": label, "type": "string", "fieldType": "text", "groupName": "contactinformation"})
@@ -275,15 +286,58 @@ class HubSpotLiveConnector(Connector):
         self._props_ready = True
 
     def lock(self, pointer: str, email: str, until: str) -> str:
-        """Contacts: opt out of email and tag as held. Other records cannot be tagged, so a person must handle them."""
+        """Contacts: opt out of email and tag as held. In minimal mode the held copy is also cut down to the whitelist in
+        app/minimise.py, as the mock connectors do. Other records cannot be tagged: in full mode a person must handle them;
+        in minimal mode their content is cut (only the date and links stay) and they are held, unless they also belong to
+        another contact, which a person must then handle."""
+        from app import minimise
         self._assert_sandbox_write()
         kind, rid = self._split(pointer)
+        minimal = minimise.mode() == "minimal"
         if kind != "contact":
-            return "manual_task"
+            if not minimal:
+                return "manual_task"
+            otype = PLURAL[kind]
+            if len(set(self._associated_ids_of(otype, rid, "contacts"))) > 1:
+                return "manual_task"   # shared with another contact: cutting it would cut their record too
+            return self._cut_to_whitelist(otype, rid, None)
         self.ensure_hold_properties()
         r = self._request("PATCH", f"/crm/v3/objects/contacts/{rid}", allow_404=True, json={"properties": {
             "hs_email_optout": "true", "erasure_desk_hold": "true", "erasure_desk_hold_until": until}})
-        return "held" if r is not None else "not_found"
+        if r is None:
+            return "not_found"
+        return self._cut_to_whitelist("contacts", rid, email) if minimal else "held"
+
+    def _properties(self, otype: str) -> tuple[list[str], set[str]]:
+        """All property names of a type, and the ones HubSpot will not let anyone write (system and calculated)."""
+        data = self._request("GET", f"/crm/v3/properties/{otype}") or {}
+        names, read_only = [], set()
+        for p in data.get("results", []):
+            names.append(p["name"])
+            if (p.get("modificationMetadata") or {}).get("readOnlyValue") or p.get("calculated"):
+                read_only.add(p["name"])
+        return names, read_only
+
+    def _cut_to_whitelist(self, otype: str, rid: str, email: Optional[str]) -> str:
+        """Clears every filled, writable property not on the whitelist. Irreversible: only called in minimal mode."""
+        from app import minimise
+        from app.connectors.praxis_mongo import pseudonym
+        keep_logical = minimise.KEEP.get(("hubspot", otype))
+        if keep_logical is None:
+            return "manual_task"
+        keep = {LIVE_NAME[k] for k in keep_logical if k in LIVE_NAME} | (HOLD_PROPS if otype == "contacts" else set())
+        names, read_only = self._properties(otype)
+        props = self._batch_read(otype, [rid], names).get(str(rid))
+        if props is None:
+            return "not_found"
+        change = {k: "" for k, v in props.items() if v not in (None, "") and k not in keep and k not in read_only}
+        if otype == "contacts":
+            main = (props.get("email") or email or "").strip().lower()
+            if main:
+                change["erasure_desk_email_hash"] = pseudonym(main)
+        if change:
+            self._request("PATCH", f"/crm/v3/objects/{otype}/{rid}", json={"properties": change})
+        return "held"
 
     def erase(self, pointer: str, action: str, email: str, phone: Optional[str]) -> str:
         self._assert_sandbox_write()

@@ -21,6 +21,9 @@ KEEP = {
     ("hubspot", "contacts"): {"id", "last_activity", "hs_email_optout", "email"},
     ("hubspot", "calls"): {"id", "contact_id", "date"},
     ("hubspot", "notes"): {"id", "contact_id", "date"},
+    ("hubspot", "emails"): {"id", "contact_id", "date"},      # live HubSpot only (the mock has no emails, meetings, tasks)
+    ("hubspot", "meetings"): {"id", "contact_id", "date"},
+    ("hubspot", "tasks"): {"id", "contact_id", "date"},
     ("smartlead", "leads"): {"id", "last_activity", "campaign", "email"},
     ("smartlead", "messages"): {"id", "lead_id", "direction", "date"},
     ("clickup", "comments"): {"id", "task_id", "date", "author"},

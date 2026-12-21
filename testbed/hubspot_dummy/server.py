@@ -19,6 +19,7 @@ What it models (each one is something the real connector depends on):
     with X-HubSpot-RateLimit-* headers, and search at 5 requests a second per account with no such headers.
     429 answers carry no Retry-After header unless asked (HubSpot's usually do not).
   * Chaos: a fraction of answers can be turned into 429 or 502 on purpose, from a fixed seed so runs repeat.
+  * GET /crm/v3/properties/{type}: every property with its read-only flag (used to cut a held copy down to a whitelist).
   * GET /account-info/v3/details with the portal id, used by the connector's "is this really the sandbox" check.
   * /__dummy/... control routes (no auth, local only): request log, state, reset.
 """
@@ -526,6 +527,18 @@ def make_app(hs: Optional[DummyHubSpot] = None) -> FastAPI:
         if start + limit < len(ids):
             out["paging"] = {"next": {"after": str(start + limit), "link": None}}
         return out
+
+    @app.get("/crm/v3/properties/{otype}")
+    @wrap
+    async def list_properties(request: Request, otype: str):
+        """Every property of a type, with HubSpot's read-only flag (system and calculated ones cannot be written)."""
+        otype_ok(otype)
+        hs.need(request.state.scopes, _scope(otype, "read") + [f"crm.schemas.{otype}.read"])
+        names = sorted(hs.known_props(otype) | SYSTEM_PROPS)
+        return {"results": [{"name": n, "label": n, "hubspotDefined": n not in hs.custom_props[otype],
+                             "calculated": n in READ_ONLY_PROPS,
+                             "modificationMetadata": {"archivable": n not in BUILTIN_PROPS[otype], "readOnlyDefinition": True,
+                                                      "readOnlyValue": n in READ_ONLY_PROPS}} for n in names]}
 
     @app.post("/crm/v3/properties/{otype}")
     @wrap

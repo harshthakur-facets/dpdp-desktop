@@ -129,3 +129,40 @@ def test_end_to_end_refuses_a_real_token(monkeypatch):
     from testbed.hubspot_e2e import run
     with pytest.raises(SystemExit):
         run(quick=True)
+
+
+def test_minimal_held_copy_end_to_end(tmp_path, monkeypatch):
+    """ERASURE_DESK_HELD_COPY=minimal on the live connector: held records are cut to the whitelist, over real HTTP."""
+    for k in ("HUBSPOT_ACCESS_TOKEN", "HUBSPOT_BASE_URL", "ERASURE_DESK_HELD_COPY"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setattr("app.db.DB_PATH", str(tmp_path / "m.db"))
+    from testbed.hubspot_e2e import run_minimal
+    ck = run_minimal(min_interval=0.12, out_dir=tmp_path)
+    assert ck.failed == 0, [r for r in ck.rows if r[0] == "FAIL"]
+    assert sum(1 for r in ck.rows if r[0] == "PASS") >= 15
+    assert os.environ.get("ERASURE_DESK_HELD_COPY") is None                          # default stays full
+
+
+def test_full_is_still_the_default_for_the_live_connector(monkeypatch, tmp_path):
+    """Without the switch, lock() only tags the contact: nothing is cut, and activities are left to a person."""
+    monkeypatch.delenv("ERASURE_DESK_HELD_COPY", raising=False)
+    from app import minimise
+    assert minimise.mode() == "full"
+    from testbed.hubspot_dummy import runner
+    from testbed.hubspot_dummy.server import DummyHubSpot
+    from app.connectors.hubspot_live import HubSpotLiveConnector
+    hs = DummyHubSpot()
+    srv = runner.start(hs)
+    try:
+        monkeypatch.setenv("HUBSPOT_BASE_URL", srv.url)
+        monkeypatch.setenv("HUBSPOT_ACCESS_TOKEN", "dummy-sandbox-full")
+        monkeypatch.setenv("ERASURE_DESK_HUBSPOT_SANDBOX_WRITES", "1")
+        monkeypatch.setenv("ERASURE_DESK_HUBSPOT_SANDBOX_PORTAL_ID", "90000001")
+        c = HubSpotLiveConnector(min_interval=0.01)
+        assert c.lock("hubspot:contact/101", "asha.rao@example.com", "2027-12-31") == "held"
+        assert c.lock("hubspot:call/2001", "asha.rao@example.com", "2027-12-31") == "manual_task"
+        p = hs.snapshot()["objects"]["contacts"]["101"]["properties"]
+        assert p["email"] == "asha.rao@example.com" and p["firstname"] == "Asha" and p["erasure_desk_hold"] == "true"
+        assert hs.snapshot()["objects"]["calls"]["2001"]["properties"]["hs_call_body"]
+    finally:
+        srv.stop()
