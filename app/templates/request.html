@@ -22,16 +22,36 @@
     <button class="btn" name="request_type" value="access">Access</button>
     <button class="btn" name="request_type" value="erasure">Erasure</button>
   </form>
-  {% elif req.status == "received" %}
-  <form method="post" action="/requests/{{ req.id }}/verify" class="row">
-    <label style="margin:0">Step 1. How was identity checked?</label>
+  {% else %}
+  <div class="row" style="gap:12px; flex-wrap:wrap; align-items:center">
+    <form method="post" action="/requests/{{ req.id }}/discover" onsubmit="this.querySelector('button').textContent='Searching all stores…'; this.querySelector('button').disabled=true; return true;">
+      <button class="btn">{{ "Search again" if searched else "Search all stores" }}</button>
+    </form>
+    {% if req.request_type == "access" and req.status in ("received", "verified", "discovered") %}
+    <form method="post" action="/requests/{{ req.id }}/type">
+      <button class="btn" style="background:#cf222e" name="request_type" value="erasure" title="Switches to an erasure request and searches again: nothing is deleted until someone approves">Erase this person's data…</button>
+    </form>
+    {% elif req.request_type == "erasure" and req.status in ("received", "verified", "discovered") %}
+    <form method="post" action="/requests/{{ req.id }}/type">
+      <button class="btn" name="request_type" value="access" title="Switches to a look-up: the data is only shown to the person">Just show what we hold (look-up)</button>
+    </form>
+    {% endif %}
+  </div>
+  {% if not searched and req.status in ("received", "verified") %}
+  <p style="background:#fff8c5; border:1px solid #d4a72c; border-radius:6px; padding:8px 12px; margin-top:8px"><b>Not searched yet.</b>
+    Click <b>Search all stores</b>: it only reads, and needs no identity check.</p>
+  {% endif %}
+  {% if req.status in ("received", "verified", "discovered") %}
+  {% if verified %}
+  <p class="muted" style="margin:8px 0 0">✓ Identity checked by {{ verified.by }} on {{ verified.at }}{% if verified.method %}: {{ verified.method }}{% endif %}.</p>
+  {% else %}
+  <form method="post" action="/requests/{{ req.id }}/verify" class="row" style="margin-top:8px">
+    <label style="margin:0">Identity not checked yet. Needed before anything is held, deleted or handed over, never for searching. How was it checked?</label>
     <input name="method" placeholder="Replied from the same address / OTP sent">
-    <button class="btn">Mark verified</button>
+    <button class="btn">Mark identity checked</button>
   </form>
-  {% elif req.status in ("verified", "discovered") %}
-  <form method="post" action="/requests/{{ req.id }}/discover" class="row">
-    <span>Step 2.</span><button class="btn">{{ "Search again" if req.status == "discovered" else "Search all stores" }}</button>
-  </form>
+  {% endif %}
+  {% endif %}
   {% endif %}
 
   {% if req.status == "approved" %}
@@ -39,10 +59,12 @@
     <span>Step 4. Approved by <b>{{ req.approved_by }}</b> (plan {{ req.approved_hash }}). Erase now: searches again first and stops if anything changed.</span><button class="btn">{{ erase_label }}</button><br><span class="muted">{{ stores_note }}</span>
   </form>
   {% endif %}
-  {% if req.status == "erased" or (req.status == "discovered" and req.request_type == "access") %}
+  {% if req.status == "erased" or (req.status == "discovered" and req.request_type == "access" and verified) %}
   <form method="post" action="/requests/{{ req.id }}/close" class="row" style="margin-top:12px">
-    <span>Last step.</span><button class="btn">Close request</button>
+    <span>Last step{% if req.request_type == "access" %}: the person has been given the list in the report{% endif %}.</span><button class="btn">Close request</button>
   </form>
+  {% elif req.status == "discovered" and req.request_type == "access" %}
+  <p class="muted" style="margin-top:12px">To hand over what we hold and close this look-up, record the identity check above first.</p>
   {% endif %}
 </div>
 {% macro plan_text(i) -%}
@@ -52,7 +74,9 @@
   {%- else -%}DELETE{%- endif -%}
 {%- endmacro %}
 <div class="card">
-  <h3>What we found ({{ items|length }})</h3>
+  <h3>{% if not searched and req.status in ("received", "verified") %}What we found: not searched yet{% else %}What we found ({{ items|length }}){% endif %}</h3>
+  {% if searched %}<p style="margin:0 0 8px">Searched every store:
+    {% for st in per_store %}<span class="tag {{ 'c-v' if st.found else 'c-u' }}" title="{{ st.label }}">{{ st.name }}: {{ st.found }}{% if st.possible %} ({{ st.possible }} possible, not ticked){% endif %}</span> {% endfor %}</p>{% endif %}
   {% if guard.notes or (guard.gaps and not (req.status == "discovered" and req.request_type == "erasure")) %}
   <div class="card" style="border-color:#d4a72c">
     {% if guard.notes %}<b>What this search cannot see:</b><ul style="margin:4px 0 8px 16px; padding:0">{% for n in guard.notes %}<li>{{ n }}</li>{% endfor %}</ul>{% endif %}
@@ -92,10 +116,10 @@
   </div>
   </form>
   {% endif %}
-  {% elif req.status in ("received", "verified") %}
-  <p class="muted">Not searched yet.</p>
+  {% elif not searched and req.status in ("received", "verified") %}
+  <p class="muted">Not searched yet: nothing has been looked up, so this is not "no results".</p>
   {% else %}
-  <p class="muted">Nothing found in the connected stores.</p>
+  <p class="muted"><b>Search finished.</b> Nothing found in the connected stores{% if guard.gaps %}, but part of a store could not be searched (see above){% endif %}.</p>
   {% endif %}
 </div>
 {% if tasks %}

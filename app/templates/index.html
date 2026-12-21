@@ -1,5 +1,14 @@
 {% extends "base.html" %}
 {% block content %}
+<div class="card" style="border-color:#0969da">
+  <h2 style="margin-top:0">Find a person</h2>
+  <form method="post" action="/requests" class="row" onsubmit="var b=this.querySelector('button'); b.textContent='Searching all stores…'; b.disabled=true;">
+    <input name="email" type="email" required autofocus placeholder="email address, for example asha.rao@example.com" style="flex:1; min-width:260px">
+    <input type="hidden" name="request_type" value="access"><input type="hidden" name="channel" value="dashboard">
+    <button class="btn" type="submit">Search all stores</button>
+  </form>
+  <p class="muted" style="margin:6px 0 0">One click: it searches every connected store at once and shows the results. Searching only reads. Identity is checked later, before anything is held, deleted or handed over.</p>
+</div>
 <div class="card">
   <div class="row">
     <form method="post" action="/mailbox/poll"><button class="btn" type="submit">Check DPO mailbox now</button></form>

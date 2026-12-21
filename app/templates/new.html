@@ -1,23 +1,14 @@
 {% extends "base.html" %}
 {% block content %}
 <div class="card">
-  <h2>New request</h2>
-  <form method="post" action="/requests">
+  <h2>Find a person</h2>
+  <form method="post" action="/requests" onsubmit="var b=this.querySelector('button'); b.textContent='Searching all stores…'; b.disabled=true;">
     <label>Email of the person</label>
-    <input name="email" type="email" required placeholder="asha.rao@example.com">
-    <label>Phone (optional)</label>
+    <input name="email" type="email" required autofocus placeholder="asha.rao@example.com">
+    <label>Phone (optional: also searched)</label>
     <input name="phone" placeholder="+91 98000 00101">
-    <label>Request type</label>
-    <select name="request_type">
-      <option value="access">Access: show what we hold</option>
-      <option value="erasure">Erasure: delete it (deletion is not built yet)</option>
-    </select>
-    <label>Came in through</label>
-    <select name="channel">
-      <option value="dashboard">Entered here</option>
-      <option value="dpo_email">Email to the DPO</option>
-    </select>
-    <p><button class="btn" type="submit">Create request</button></p>
+    <input type="hidden" name="request_type" value="access"><input type="hidden" name="channel" value="dashboard">
+    <p><button class="btn" type="submit">Search all stores</button></p>
   </form>
   <p class="muted">Try asha.rao@example.com, chen.li@example.net, or someone not in the mock data.</p>
 </div>

@@ -9,10 +9,37 @@ def verify(client, rid):
     client.post(f"/requests/{rid}/verify", data={"method": "replied from same address"})
 
 
-def test_discovery_needs_verification_first(client):
-    rid = new_request(client, email="asha.rao@example.com")
-    r = client.post(f"/requests/{rid}/discover", follow_redirects=False)
-    assert "error=" in r.headers["location"]
+def test_one_click_search_needs_no_identity_check_but_hold_and_handover_do(client):
+    """Searching only reads, so submitting an email searches every store at once. The identity check (and a different
+    person's approval) stands in front of hold, delete and handing over."""
+    from app import db, erasure
+    r = client.post("/requests", data={"email": "asha.rao@example.com", "request_type": "access"}, follow_redirects=False)
+    rid = int(r.headers["location"].rsplit("/", 1)[1])
+    conn = db.connect()
+    assert db.get_request(conn, rid)["status"] == "discovered"                         # searched at once, no verify step
+    assert conn.execute("SELECT COUNT(*) FROM manifest_items WHERE request_id = ?", (rid,)).fetchone()[0] >= 4
+    page = client.get(f"/requests/{rid}").text
+    assert "Searched every store" in page and "hubspot: " in page and "Not searched yet" not in page
+    assert "Identity not checked yet" in page
+    # handing over and closing a look-up needs the identity check
+    assert "error=" in client.post(f"/requests/{rid}/close", follow_redirects=False).headers["location"]
+    client.post(f"/requests/{rid}/verify", data={"method": "replied from the same address"})
+    assert "Identity checked by" in client.get(f"/requests/{rid}").text
+    assert "error=" not in client.post(f"/requests/{rid}/close", follow_redirects=False).headers["location"]
+    # erasure: one click switches the type and searches again; approval still refuses without the identity check
+    rid2 = int(client.post("/requests", data={"email": "asha.rao@example.com"}, follow_redirects=False)
+               .headers["location"].rsplit("/", 1)[1])
+    client.post(f"/requests/{rid2}/type", data={"request_type": "erasure"})
+    page = client.get(f"/requests/{rid2}").text
+    assert "HOLD until" in page and "SHOWN to the person" not in page                    # re-searched as an erasure plan
+    ids = [x["id"] for x in conn.execute("SELECT id FROM manifest_items WHERE request_id = ? AND include_item = 1", (rid2,))]
+    r = client.post(f"/requests/{rid2}/approve", data={"approver": "priya", "typed_email": "asha.rao@example.com",
+                                                      "confirm_count": str(len(ids)), "include": [str(i) for i in ids]},
+                    follow_redirects=False)
+    assert "error=" in r.headers["location"] and "identity" in r.headers["location"].lower()
+    assert db.get_request(db.connect(), rid2)["status"] == "discovered"
+    client.post(f"/requests/{rid2}/verify", data={"method": "replied from the same address"})
+    assert "error=" not in approve(client, rid2)
 
 
 def test_discovery_finds_contact_calls_and_notes(client):
@@ -73,7 +100,7 @@ def test_full_erasure_flow(client):
     assert next(c for c in data["contacts"] if c["id"] == "101")["restricted"]
     assert is_suppressed(conn, "ASHA.RAO@example.com")
     actions = [e["action"] for e in conn.execute("SELECT action FROM audit_events WHERE request_id = ?", (rid,))]
-    assert actions == ["request_received", "identity_verified"] + ["discovery_ran"] * 4 + ["jump_ran"] + [
+    assert actions == ["request_received"] + ["discovery_ran"] * 4 + ["jump_ran", "identity_verified"] + ["discovery_ran"] * 4 + ["jump_ran"] + [
         "erasure_approved", "ad_audiences_prepared", "erase_ran", "name_left_in_text", "needs_attention", "verify_passed", "suppression_added"] + ["manual_task_recorded"] * 4 + ["request_closed"]
 
 
@@ -100,6 +127,23 @@ def test_access_request_plan_says_show_not_hold_or_delete(client):
     # the erasure request for the same person still says HOLD
     rid2 = discovered(client, "asha.rao@example.com", "erasure")
     assert "HOLD until" in client.get(f"/requests/{rid2}").text
-    # an access request later turned into an erasure request must be searched again before it can be approved
+    # an access request turned into an erasure request is searched again at once, so its plan says HOLD, not "shown"
     client.post(f"/requests/{rid}/type", data={"request_type": "erasure"})
-    assert "error=" in approve(client, rid)
+    page = client.get(f"/requests/{rid}").text
+    assert "HOLD until" in page and "SHOWN to the person" not in page
+
+
+def test_not_searched_yet_is_shown_only_before_a_search(client):
+    """A user saw 'What we found (0)' before any search and thought the search had failed. A request that has not been
+    searched says so; after a search (which now happens on creation) it never does."""
+    from app import db
+    conn = db.connect()
+    rid = db.create_request(conn, "filler0299.b@example.net", None, "dashboard", "erasure", "t")     # created, not searched
+    page = client.get(f"/requests/{rid}").text
+    assert "Not searched yet" in page and "What we found (0)" not in page and "Search all stores" in page
+    client.post(f"/requests/{rid}/discover")
+    page = client.get(f"/requests/{rid}").text
+    assert "Not searched yet" not in page and "Searched every store" in page and "What we found (" in page
+    # the home page has the one-box search
+    home = client.get("/").text
+    assert "Find a person" in home and 'name="email"' in home and "Search all stores" in home

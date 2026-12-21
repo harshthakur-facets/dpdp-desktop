@@ -18,9 +18,17 @@ Open http://127.0.0.1:8000 and leave Terminal open while you use it. Stop it wit
 
 ## Try the full flow (all mock, nothing real is touched)
 
-1. **Check mailbox now** on the home page: reads the sample emails in `mock_data/inbox` (an email from `asha.rao@example.com` asking to delete her data becomes a request). Or **New request** in the top bar.
-2. **Mark verified**: say how you checked it is really her.
-3. **Search all stores**: finds 4 HubSpot records (contact, call, linked note, and a company note that mentions her) 8 Praxis records (sessions, a file, memory, feedback, account, membership, and a gateway audit row), 4 Smartlead records (lead and emails) and 4 ClickUp records (comments, an assignment, a mention).
+1. **Find a person** (the box at the top of the home page): type `asha.rao@example.com` and click **Search all stores**. One
+   click creates the request and searches every connected store at once, then shows the results: 4 HubSpot records
+   (contact, call, linked note, and a company note that mentions her), 8 Praxis records (sessions, a file, memory,
+   feedback, account, membership, and a gateway audit row), 4 Smartlead records (lead and emails) and 4 ClickUp records
+   (comments, an assignment, a mention), with a count per store, weaker "possible" matches left unticked, and a box
+   saying what the search cannot see. Searching only reads, so it needs no identity check. (A request can also come from
+   **Check mailbox now**, which reads the sample emails in `mock_data/inbox`.)
+2. **Erase this person's data…** switches the look-up to an erasure request and searches again at once (the plan now says
+   HOLD, delete or redact per record). A look-up only shows the person what is held.
+3. **Mark identity checked**: say how you checked it is really her. This is needed before anything is held, deleted or
+   handed over (approving an erasure, closing a look-up), never for searching. It can be done before or after the search.
 4. **Approve erasure**: tick the records, then type your name, her email and the number ticked. You can't approve your own request.
 5. **Erase (mock)**: takes her records out of active use and keeps a restricted copy for 1 year from when each was last processed (DPDP Rule 8(3)), redacts her out of the shared company note, holds the audit row until 2027-06-01 with her email replaced by a keyed hash, searches again to prove she's gone, and adds a hashed suppression entry.
 6. **Close request**.

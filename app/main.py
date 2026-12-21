@@ -101,10 +101,19 @@ def new_request_form(request: Request):
 @app.post("/requests")
 def create_request(email: str = Form(...), phone: str = Form(""), request_type: str = Form("access"),
                    channel: str = Form("dashboard")):
-    if "@" not in email:
+    """One click: creates the request and searches EVERY store straight away. Searching is read-only, so it needs no identity
+    check; that check (and a different person's approval) stands in front of hold, delete and handing over."""
+    email = email.strip()
+    if "@" not in email or " " in email:
         raise HTTPException(400, "A valid email is required")
     with db.connect() as conn:
         rid = db.create_request(conn, email, phone, channel, request_type, OPERATOR)
+        if request_type in ("access", "erasure"):
+            try:
+                run_discovery(conn, rid, OPERATOR)
+            except Exception as e:   # a store failing must not lose the request: say so on its page
+                db.flag(conn, rid, f"the search did not finish ({type(e).__name__}): search again")
+                conn.commit()
     return back(rid)
 
 
@@ -172,9 +181,23 @@ def request_detail(request: Request, rid: int, error: Optional[str] = None):
         events = conn.execute("SELECT * FROM audit_events WHERE request_id = ? ORDER BY id", (rid,)).fetchall()
         guard = erasure.guard_status(conn, rid)
         tasks = ad_audiences.tasks(conn, rid)
+        ve = erasure.verified_event(conn, rid)
+        verified = ({"by": ve["actor"], "at": ve["at"][:16].replace("T", " "),
+                     "method": (json.loads(ve["detail"]).get("method") if ve["detail"] else "")} if ve else None)
+        searched = conn.execute("SELECT 1 FROM audit_events WHERE request_id = ? AND action = 'jump_ran' LIMIT 1", (rid,)).fetchone() is not None
+        per_store = []
+        counts = {}
+        for it in items:
+            counts.setdefault(it["store"], [0, 0])
+            counts[it["store"]][0] += 1
+            counts[it["store"]][1] += 1 if it["confidence"] == "low" else 0
+        for c in ALL_CONNECTORS:
+            n, low = counts.get(c.name, [0, 0])
+            per_store.append({"name": c.name, "label": mode_label(c)["label"], "found": n, "possible": low})
     items = [{**dict(r), "chain": _chain(r)} for r in items]
     return templates.TemplateResponse(request, "request.html", {
         "req": req, "items": items, "events": events, "error": error, "operator": OPERATOR, "guard": guard, "tasks": tasks,
+        "verified": verified, "searched": searched, "per_store": per_store,
         "erase_label": "Erase" + ("" if any(mode_label(c)["live"] for c in ALL_CONNECTORS) else " (mock)"),
         "stores_note": "; ".join(f"{c.name}: {mode_label(c)['label']}" for c in ALL_CONNECTORS)})
 
@@ -197,9 +220,15 @@ def set_type(rid: int, request_type: str = Form(...)):
     if request_type not in ("access", "erasure"):
         raise HTTPException(400)
     with db.connect() as conn:
+        req = db.get_request(conn, rid)
+        if req is None:
+            raise HTTPException(404)
+        changed = req["request_type"] != request_type
         conn.execute("UPDATE requests SET request_type = ? WHERE id = ?", (request_type, rid))
         db.audit(conn, rid, OPERATOR, "type_set", {"type": request_type})
         conn.commit()
+        if (changed or not req["approved_hash"]) and req["status"] in ("received", "verified", "discovered"):
+            run_discovery(conn, rid, OPERATOR)   # the plan depends on the type (show vs hold): search again at once
     return back(rid)
 
 
@@ -223,9 +252,12 @@ def discover(rid: int):
         req = db.get_request(conn, rid)
         if req is None:
             raise HTTPException(404)
-        if req["status"] == "received":
-            return back(rid, "verify the person's identity before searching for their data")
-        run_discovery(conn, rid, OPERATOR)
+        try:
+            run_discovery(conn, rid, OPERATOR)
+        except Exception as e:
+            db.flag(conn, rid, f"the search did not finish ({type(e).__name__}): search again")
+            conn.commit()
+            return back(rid, f"the search did not finish ({type(e).__name__}): try again")
     return back(rid)
 
 

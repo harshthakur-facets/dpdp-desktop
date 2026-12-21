@@ -57,12 +57,27 @@ def plan_summary(conn, rid: int) -> dict:
     return out
 
 
+def verified_event(conn, rid: int):
+    """The audit row of the identity check, or None. Searching never needs it; holding, deleting and handing over do."""
+    return conn.execute("SELECT * FROM audit_events WHERE request_id = ? AND action = 'identity_verified' ORDER BY id DESC LIMIT 1",
+                        (rid,)).fetchone()
+
+
+def is_verified(conn, rid: int) -> bool:
+    return verified_event(conn, rid) is not None
+
+
 def verify_identity(conn, rid: int, actor: str, method: str) -> None:
+    """A person records how they checked it is really the requester. Allowed before or after the search (searching is
+    read-only and needs no identity check); required before approval, and before an access request is handed over."""
     req = db.get_request(conn, rid)
-    _require(req, "received")
+    _require(req, "received", "discovered")
+    if is_verified(conn, rid):
+        raise StepError("identity is already recorded as checked")
     if not method.strip():
         raise StepError("say how identity was checked")
-    db.set_status(conn, rid, "verified")
+    if req["status"] == "received":
+        db.set_status(conn, rid, "verified")
     db.audit(conn, rid, actor, "identity_verified", {"method": method.strip()[:200]})
     conn.commit()
 
@@ -102,6 +117,8 @@ def approve(conn, rid: int, approver: str, prepared_by: str, typed_email: str = 
     _require(req, "discovered")
     if req["request_type"] != "erasure":
         raise StepError("only erasure requests are approved for deletion")
+    if not is_verified(conn, rid):
+        raise StepError("check the person's identity first (record how above): a search needs no check, but nothing is held or deleted without one")
     approver = approver.strip().lower()
     if not approver or approver == prepared_by.strip().lower() or approver in RESERVED_APPROVERS:
         raise StepError("the approver must be a named person, different from the one who prepared the request")
@@ -367,6 +384,8 @@ def close(conn, rid: int, actor: str) -> None:
     req = db.get_request(conn, rid)
     if req is not None and req["request_type"] == "access":
         _require(req, "discovered")  # access requests close once the person has the list
+        if not is_verified(conn, rid):
+            raise StepError("check the person's identity before handing over what we hold, then close")
     else:
         _require(req, "erased")
         from app import ad_audiences
