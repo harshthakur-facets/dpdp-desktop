@@ -1,0 +1,273 @@
+# Erasure Desk (first slice)
+
+A standalone, local tool for DPDP data requests. It **uses mock data only**: requests come in by the dashboard
+or a pasted DPO email, it searches a fake HubSpot, and it walks through verify, approve, erase, re-check and close,
+with an audit log. Nothing here talks to real systems.
+
+## Run it (macOS)
+
+```bash
+cd ~/Desktop/erasure-desk
+python3 -m venv .venv            # once: makes a private Python environment
+source .venv/bin/activate        # every time you open a new terminal
+pip install -r requirements.txt  # once
+uvicorn app.main:app --reload    # start the app
+```
+
+Open http://127.0.0.1:8000 and leave Terminal open while you use it. Stop it with Ctrl+C.
+
+## Try the full flow (all mock, nothing real is touched)
+
+1. **DPO email** in the top bar: paste an email from `asha.rao@example.com` asking to delete her data.
+2. **Mark verified**: say how you checked it is really her.
+3. **Search all stores**: finds 4 HubSpot records (contact, call, linked note, and a company note that mentions her) 8 Praxis records (sessions, a file, memory, feedback, account, membership, and a gateway audit row), 4 Smartlead records (lead and emails) and 4 ClickUp records (comments, an assignment, a mention).
+4. **Approve erasure**: tick the records, then type your name, her email and the number ticked. You can't approve your own request.
+5. **Erase (mock)**: takes her records out of active use and keeps a restricted copy for 1 year from when each was last processed (DPDP Rule 8(3)), redacts her out of the shared company note, holds the audit row until 2027-06-01 with her email replaced by a keyed hash, searches again to prove she's gone, and adds a hashed suppression entry.
+6. **Close request**.
+
+**Reset mock HubSpot data** on the home page puts the fake data back.
+
+**Repo scans** in the top bar runs three read-only scanners over the local repo copies on your Desktop:
+personal data fields and Mongo collections (the data map), third-party vendors and key names (sub-processor list),
+and TTL and retention settings compared with the 1-year log rule. Change which folders it reads with
+`ERASURE_DESK_REPOS="path1:path2" uvicorn app.main:app --reload`.
+
+## The DPO mailbox flow: automatic up to the final click
+
+You only receive the email. The tool reads it and does everything except the last step, which a named human must take.
+
+1. **Read** the mailbox (read-only; sample emails in `mock_data/inbox` until you connect a real one). Auto-replies are ignored.
+2. **Check the sender** was authenticated by the mail server (DMARC, or DKIM and SPF). Spoofed senders, requests on behalf of someone else,
+   emails listing other addresses, or unclear wording go to **Needs a person**, untouched.
+3. **Search** every store and **sort** each record by the retention schedule: remove the person from a shared record, or **hold** (every personal record is held: Rule 8(3) keeps it a year)
+   (legal retention: locked down, end date calculated from the record's own date).
+4. **Wait.** The request page shows the exact plan with a tick per record. Uncertain matches (could be someone else) are unticked.
+5. **Final click (human).** Type your name, the person's email and the number of records you ticked. The plan is fingerprinted.
+6. **Erase.** Searches again first and **stops without touching anything** if a new record appeared or the plan changed. Only ticked records are touched.
+   Held records are locked down. If any step fails, nothing is closed and it is safe to repeat.
+7. **Verify.** Searches again and scans every field of every store for the person. Anything left fails the request back to review.
+8. **Suppress and close.** Only a hash of the email and phone is kept. The **Held records** page shows every held record, its legal basis and
+   delete date; a timer deletes it when the date passes, and counsel can extend a hold with a reason.
+
+Connect the real mailbox (read-only IMAP): set `ERASURE_DESK_IMAP_HOST`, `ERASURE_DESK_IMAP_USER`, `ERASURE_DESK_IMAP_PASSWORD`
+(for Google Workspace: `imap.gmail.com` and an app password, or forward dpo@facets.cloud to a mailbox you read this way).
+Check the mailbox and run the hold timer every minute: `ERASURE_DESK_POLL_SECONDS=60 uvicorn app.main:app`.
+Limit who can approve: `ERASURE_DESK_APPROVERS="priya,ravi"`. To replay the demo, delete `erasure_desk.db`.
+
+**Before any real use:** the retention periods in `app/retention_policy.py` are a technical summary and must be confirmed by counsel;
+the tool has no sign-in yet, so the approver is whoever types a name; real Praxis erase stays off until `ERASURE_DESK_ALLOW_REAL_ERASE=1`.
+
+Run the tests: `pytest -q` (44 tests).
+
+## Optional upgrades
+
+- **Names in free text (Presidio).** `pip install presidio-analyzer` then `python -m spacy download en_core_web_sm`.
+  Without it the app still runs and finds only emails and phone numbers. **Repo scans > Scan notes for personal data** shows which engine ran.
+- **Claude reads DPO emails.** `export ERASURE_DESK_USE_CLAUDE=1 ANTHROPIC_API_KEY=...` before starting. The email is masked first and Claude only suggests; it is off by default.
+- **Real Praxis Mongo.** Set `PRAXIS_MONGO_URI` (use a read-only user first). Searching works. Erasing stays blocked until you also set `ERASURE_DESK_ALLOW_REAL_ERASE=1`.
+  Set `ERASURE_DESK_PSEUDO_KEY` to a secret value before pseudonymising real audit rows.
+
+See `NOTICE.md` for what came from Facets code and which open-source tools.
+
+## How it is laid out
+
+| Path | What it does |
+| --- | --- |
+| `app/main.py` | Web pages and buttons (FastAPI) |
+| `app/db.py` | SQLite tables: requests, found records, append-only audit log. 90-day deadline clock |
+| `app/discovery.py` | Runs every connector for a request and saves the results |
+| `app/intake.py` | Reads an email: sender, subject, access or erasure, authentication, on-behalf-of wording |
+| `app/mailbox.py` | Reads the DPO mailbox (read-only IMAP, or sample emails) |
+| `app/automation.py` | The automatic path from email to closed request, and the rules for when a person must step in |
+| `app/erasure.py` | Verify, approve (human final click), erase with safety checks, wide re-check, suppression, close |
+| `app/retention_policy.py`, `app/holds.py` | Retention periods and the timer that deletes held records |
+| `app/scanners/` | Read-only repo scanners: personal data, vendors, retention |
+| `app/connectors/base.py` | The shape every connector follows (`discover()` returns pointers + hashes, never values) |
+| `app/connectors/hubspot_mock.py` | HubSpot connector reading `mock_data/hubspot.json` |
+| `app/connectors/smartlead_mock.py`, `clickup_mock.py` | Mock Smartlead (leads, emails) and ClickUp (tasks, comments) |
+| `app/data_map.py` | The data map and open decisions, shown on the **Data map** page |
+| `app/connectors/praxis_mongo.py` | Praxis (agent-factory) Mongo: sessions, memories, files, feedback, audit rows, users. Fake Mongo in mock mode |
+| `app/pii.py`, `app/assist.py` | Presidio personal-data finder; optional Claude email triage |
+| `app/vendored/`, `NOTICE.md` | Code copied from Facets or other projects, with sources |
+| `app/templates/` | HTML pages |
+| `mock_data/hubspot.json` | 5 fake people, with calls and notes |
+| `tests/` | Tests for the request flow, email intake and scanners |
+
+The database is the file `erasure_desk.db`, created on first run. Delete it to start fresh.
+
+## Safety rules for this project
+
+- Read-only. Connectors must set `read_only = True`; discovery refuses any other.
+- Findings store a pointer and a short hash, never the person's data.
+- The audit log only accepts new rows; SQLite triggers block edits and deletes.
+- Keep keys in a local `.env` file (ignored), never in code. None are needed in mock mode.
+- This folder is separate from saas-cp, agent-factory and outrider. Don't copy it into those repos.
+
+## Next steps (from the design doc)
+
+1. Swap the mock for a read-only HubSpot token or sandbox (same `discover()` shape).
+2. Turn the mock ClickUp and Smartlead connectors into real read-only ones.
+3. Run Bearer CLI over the repo copies and show its report.
+4. Read the dpo@facets.cloud mailbox automatically instead of pasting.
+5. A self-service "remove my data" page with an email one-time code.
+
+
+## Locked vault (held records)
+
+Records held under legal retention are sealed: discovery skips them and the Held records page shows only a pointer.
+To look at one, open **Locked vault**, file a request (who, legal basis with a reference, the minimum fields, hours of access, max 72).
+A vault approver then approves or denies, and may narrow the fields but never widen them. An approved read shows only the allowed fields,
+only to the person who asked, until it expires. Every request, decision and read goes to the audit log (fields named, never values).
+
+Roles are set with environment variables. `ERASURE_DESK_VAULT_APPROVERS` lists the higher authority (empty means nobody can release).
+The DPOs in `ERASURE_DESK_APPROVERS` cannot approve releases, nobody can approve their own request, and the person who approved a record's erasure cannot release it.
+
+## Real HubSpot connector (sandbox first)
+
+`app/connectors/hubspot_live.py` talks to HubSpot's documented CRM API (v3 objects and search, v4 associations, account-info).
+It has only been tested against a fake HubSpot, never a real account. Switch it on with `ERASURE_DESK_HUBSPOT=live`.
+
+| Variable | What it does |
+| --- | --- |
+| `HUBSPOT_ACCESS_TOKEN` | A private-app token. Read when needed, never stored, printed or logged. Start with read scopes only (contacts, notes, calls). |
+| `ERASURE_DESK_HUBSPOT_SANDBOX_WRITES=1` | Allows anything that changes data (tag a held contact, redact a note, delete). Off by default. |
+| `ERASURE_DESK_HUBSPOT_SANDBOX_PORTAL_ID` | The sandbox's hub id. Before the first change the app asks HubSpot which account the token belongs to and refuses if it differs, so a production token can never change anything. |
+| `HUBSPOT_BASE_URL` | Optional, defaults to `https://api.hubapi.com`. |
+
+Discovery is read-only. It looks up contacts by main email, second emails (`hs_additional_emails`) and phone. It also finds the calls, emails, meetings, tasks and notes linked to them, plus notes and tasks whose text quotes the address. Outrider writes a prospect's reply into a company note and an owner task.
+Held contacts are tagged with an email opt-out and two custom properties, `erasure_desk_hold` and `erasure_desk_hold_until`. The properties are created automatically before the first hold.
+Contacts are deleted with HubSpot's permanent GDPR delete. HubSpot leaves a deleted contact's calls and tasks behind, unlinked, so the connector archives those first. A call or task that also involves another contact is left alone. Archived records stay in HubSpot's recycling bin for up to 90 days.
+Not handled yet: a true seal for held records, and the recycling bin, which no search can see.
+
+## Dummy HubSpot (no account needed)
+
+`testbed/hubspot_dummy/` is a local web server that answers like HubSpot's CRM API. It is seeded with 47 invented people, 3 companies, a deal and about 800 activities.
+The real connector talks to it over HTTP through `HUBSPOT_BASE_URL`. Shapes follow HubSpot's API reference and its published OpenAPI specs (read 21 Dec 2026; none of it is copied).
+
+```bash
+python -m testbed.hubspot_e2e            # full end-to-end check, about 7 minutes, writes testbed/out/hubspot-e2e-report.md
+python -m testbed.hubspot_e2e --quick    # under a minute, skips the 650-record volume case
+python -m testbed.hubspot_e2e --chaos 0.1 --strict-tokens   # random 429/502 answers, pessimistic text search
+python -m testbed.hubspot_dummy          # just the server on http://127.0.0.1:8899, to click through the app against it
+```
+
+To click through the web app against it, run the dummy in one terminal and the app in another:
+
+```bash
+export ERASURE_DESK_HUBSPOT=live HUBSPOT_BASE_URL=http://127.0.0.1:8899 HUBSPOT_ACCESS_TOKEN=dummy-sandbox-full
+export ERASURE_DESK_HUBSPOT_SANDBOX_WRITES=1 ERASURE_DESK_HUBSPOT_SANDBOX_PORTAL_ID=90000001
+uvicorn app.main:app --port 8000      # then make a request for asha.rao@example.com
+```
+
+What the dummy models: bearer tokens tied to an account id and scopes (401, 403 MISSING_SCOPES), search operators, limits and paging, case-insensitive EQ, archived records hidden from search, 207 batch reads, v4 association paging, and 400 when writing a property that does not exist.
+It also models GDPR delete and the blocklist, 429s with HubSpot's headers and no Retry-After, and injected 429/502 errors.
+
+**What a dummy cannot prove.** These need the sandbox:
+- **API drift.** HubSpot is moving to date-versioned paths (`/crm/objects/2026-09/...`). The connector uses `/crm/v3` and `/crm/v4`, which are still documented, but no retirement date has been checked.
+- **Text search.** HubSpot does not publish how it tokenises note text. The connector searches the whole address and its pieces, and confirms every hit against the text. `--strict-tokens` shows the pessimistic case still works, but only a real account proves it.
+- **Scopes.** The dummy grants what it is told to. Whether a private app can actually get each scope below, and whether activities really accept the contacts scope, must be checked when creating the app. HubSpot is also steering new private integrations to "Service Keys".
+- **What GDPR delete removes.** The dummy follows HubSpot's help page "Understand restorable and permanent contact deletions", read pessimistically: calls and tasks stay unlinked, while notes, emails and meetings that hang only off the contact go. Check this on the sandbox.
+- **Whether a second address is blocklisted.** The dummy assumes it is not.
+- **Real rate limits.** The dummy uses 100 calls per 10 seconds (Free/Starter) and 5 searches a second. Real limits depend on the plan and are shared with Outrider and every other app on the account.
+- **Search lag.** Real HubSpot search can lag a write by a few seconds, so a re-check straight after a redact may still see the old text. The dummy has no lag.
+- **Things HubSpot keeps that no API reaches:** the recycling bin (90 days), email open and click stats, analytics, and anything in other HubSpot tools.
+
+### Scopes to ask HubSpot for (private app or service key, sandbox first)
+
+| Scope | Why |
+| --- | --- |
+| `crm.objects.contacts.read` | search contacts; read linked notes, calls, emails, meetings and tasks (HubSpot's reference accepts this scope for activities) |
+| `crm.objects.companies.read` | read company associations (company notes are found by text search) |
+| `crm.objects.deals.read` | read deal associations |
+| `crm.objects.contacts.write` | hold (PATCH), redact notes and tasks, archive activities, GDPR delete |
+| `crm.schemas.contacts.write` | create the two hold properties, once |
+
+`GET /account-info/v3/details` needs no extra scope. If HubSpot grants the granular activity scopes to your app, add `crm.objects.notes.read/write`, `crm.objects.calls.read/write` and `crm.objects.tasks.read/write` too. They are harmless if unused.
+For a read-only first try, give only the three `.read` scopes. The dummy's `dummy-sandbox-readonly` token shows that writes then fail with a clear 403.
+
+## Try it on a realistic fake dataset (the test bed)
+
+Everything below uses invented people and local files. It does not use the network, a token or a real database, and it
+refuses to start if a real token or database address is set in your terminal.
+
+    cd erasure-desk
+    source .venv/bin/activate            # the same environment you already use
+    python -m testbed.run                # runs the whole flow and prints PASS or FAIL for every check
+    python -m testbed.serve              # opens the web page on the same fake data: http://127.0.0.1:8765
+
+`testbed.run` builds about 60 invented people across the five stores and puts 22 DPO emails in a local folder. It reads
+them, searches, plans, plays a human who approves, erases, then runs the timer today, a year and a day from now, and
+8.5 years from now. It writes one report per request to `testbed/out/` (start with `SUMMARY.md`).
+
+It is built to be awkward: two different people called Asha Rao, a look-alike address that contains hers
+(`masha.rao@`), upper-case and `+tag` addresses, a secondary email on an old contact, a phone-only match, a shared
+front-desk phone, notes that mention two people, a lawyer writing for a client, a spoofed sender, an HTML-only email, an
+auto-reply, an access request, records older than a year, and invoices inside and outside the 8-year period.
+
+Every check compares against an answer key written by the generator. The main one: a record changes only if it belongs to
+the requester (held, then deleted on its date) or is a shared record that mentions them (their email and phone are
+removed, the rest stays). All other records must stay byte-for-byte identical.
+
+Known limit, shown by the test bed: redaction removes the email address and phone number from shared text, not the
+person's name. A note that says "Asha asked..." keeps the first name. Decide with counsel whether that is enough.
+
+## The jumping search (`app/jump.py`)
+
+A request often gives only a fragment: an email, or just a name, a phone or an address. The search starts from every
+identifier given, finds records, reads the identifiers on them (another email, a phone, an address, an account id) and
+hops on to more records, down several branches. Each record is tagged with the chain of hops that reached it and a score
+from 0 to 1 (the weakest hop counts). It only finds and tags. Nothing changes until a person approves the plan.
+
+How it stays safe (hopping too far means deleting the wrong person):
+
+- Strong identifiers expand on their own: an exact email, an account id, a record that belongs to another record.
+- Weak identifiers (name, phone, address) only give "possible" records, shown unticked. Pre-ticked means every hop was strong.
+- From a trusted record, a weak identifier is followed only to the same person's records. A record with a different
+  person's email is a different person, so a shared phone or address never pulls them in.
+- A weak value found on more than 3 different people (switchboard, family landline, common name) is not followed at all,
+  and the plan says so.
+- At most 3 identifier hops and 200 records; if the cap is hit the plan says so.
+- The same function builds the plan and re-checks it just before anything changes, so the plan cannot drift.
+
+The review page has a "why is this here?" fold-out on every record that lists the hops with their scores, and the report
+shows the same chain for anything not acted on. To give the search more to go on, put lines such as `Name: Jane Doe` or
+`Address: 14 Lake View Road, Pune` in the email (or add them on the request). If nothing is found under the sender's
+address, the name on the From line is tried as a last resort.
+
+## Guardrails (what the tool refuses to do on its own)
+
+- **Uncertain plans need a written reason.** If nothing matched the sender's own address, or a person ticks an uncertain
+  record, the approver must write how they confirmed it is the same person (at least 15 characters). It is kept in the audit log.
+- **Search gaps must be acknowledged.** If the search hit its cap, skipped a value found on too many people, or was given a
+  name or address that was too short, the review page says so and approval needs a tick on "I understand some records may not be listed".
+- **More than 50 records needs a second approver**, a different named person.
+- **Names left behind are flagged.** Redaction removes emails and phone numbers, not names. After erasing, every redacted
+  text that still contains the person's name is flagged for a person to edit by hand (and the request is marked as needing attention).
+- **Longest period wins.** A billing contact record is held as long as the longest invoice kept under it.
+- **Freeze for disputes.** Any named person can freeze a held record so the timer will not delete it; only a vault approver can release it.
+  The holds page warns about records the timer will delete within 30 days.
+- **Matching** handles Gmail dots and `googlemail.com`, and names and addresses in any script (Hindi, Tamil and so on).
+
+Still your decision, not the code's: who counts as a second approver, whether names in free text need a stricter rule, and the numbers (3 hops, 200 records, 3 people, 50 records).
+
+## Settings, backups and the trial period
+
+- **Settings** (`app/settings.py`): the hop limit, record cap, "common value" limit, bulk-approval limit and minimum reason
+  length can be changed with environment variables such as `ERASURE_DESK_MAX_JUMPS=4` or a `settings.json` next to this
+  file. Each has a hard range, and a value outside it stops the app at start-up instead of switching a check off.
+- **Trial numbers** (`python -m app.tuning`): after a few weeks of read-only use, this prints counts only: how often the
+  caps were hit and how many "possible" records reviewers ticked at each hop depth. Use it to choose the settings.
+- **After a backup restore** (`python -m app.restore`): scans every store for people already erased and opens a new
+  erasure request for each, waiting for a person's approval. Nothing is deleted automatically. It matches emails only.
+  Erasing now also stores the hash of the owner email on every erased record, not just the sender's address.
+
+## Held copies: full or minimal (`app/minimise.py`)
+
+By default a held record is kept whole, restricted and sealed (`full`). Set `ERASURE_DESK_HELD_COPY=minimal` and a held
+personal-data copy is cut down to evidence that it existed and when: its id, dates, links to neighbouring records and a
+keyed hash in place of the email. Names, phones, addresses, job titles, message and note text and stored files are dropped.
+Invoices and other billing or tax records, and processing-log rows, are never cut down.
+
+Cutting is irreversible, and Rule 8(3) says to retain the data, so `full` stays the default until you decide. Vault reads of a
+minimal copy only return the fields that are left. The live HubSpot connector does not minimise yet (the mock connectors do).
+Run `ERASURE_DESK_HELD_COPY=minimal python -m testbed.run` to see it on the test bed.
