@@ -112,6 +112,11 @@ The database is the file `erasure_desk.db`, created on first run. Delete it to s
 5. A self-service "remove my data" page with an email one-time code.
 
 
+## Data map detail
+
+The data map page (`/data-map`, source `app/data_map.py`) holds one short entry per store. Longer findings behind an
+entry go in `docs/data-map-detail.md`, same v/i/u marks. It has the website, forms and tag audit (2026-12-21).
+
 ## Ad platforms: Google, LinkedIn, Meta (`app/ad_audiences.py`)
 
 No ad account is connected, on purpose: that waits until whoever runs the ads has been consulted. What the desk does:
