@@ -19,7 +19,7 @@ What it models (each one is something the real connector depends on):
     with X-HubSpot-RateLimit-* headers, and search at 5 requests a second per account with no such headers.
     429 answers carry no Retry-After header unless asked (HubSpot's usually do not).
   * Chaos: a fraction of answers can be turned into 429 or 502 on purpose, from a fixed seed so runs repeat.
-  * stale_search lists deleted records in search (index lag); reject_filters answers 400 to filters on those properties.
+  * stale_search lists deleted records in search (index lag); reject_filters answers 400 to CONTAINS_TOKEN on those properties (default: email bodies, as real HubSpot does).
   * Batch archive and batch update (100 ids a call). `unreadable` types answer 403 MISSING_SCOPES to every call.
   * Read-only properties (system, calculated, hs_email_optout) answer 400 READ_ONLY_VALUE, as HubSpot does. Addresses are
     stored in lower case. POST /communication-preferences/v4/statuses/{email}/unsubscribe-all?channel=EMAIL opts out.
@@ -152,7 +152,7 @@ class DummyHubSpot:
     def __init__(self, seed=None, burst_limit: int = 100, search_per_second: int = 5, chaos: float = 0.0,
                  chaos_seed: int = 7, send_retry_after: bool = False, tokeniser: str = "words",
                  tokens: Optional[dict] = None, clock=time.monotonic, unreadable: tuple = (),
-                 stale_search: bool = False, reject_filters: tuple = ()):
+                 stale_search: bool = False, reject_filters: tuple = ("hs_email_text", "hs_email_html")):
         self.lock = threading.RLock()
         self.burst_limit, self.search_per_second = burst_limit, search_per_second
         self.chaos, self.send_retry_after = chaos, send_retry_after
@@ -308,7 +308,7 @@ class DummyHubSpot:
             raise ApiError(400, "VALIDATION_ERROR", "Too many filters: at most 5 filterGroups, 6 filters each, 18 in total")
         for g in groups:
             for f in g.get("filters", []):
-                if f.get("propertyName") in self.reject_filters:
+                if f.get("propertyName") in self.reject_filters and f.get("operator") == "CONTAINS_TOKEN":
                     raise ApiError(400, "VALIDATION_ERROR", f"Cannot filter on property '{f.get('propertyName')}' with operator "
                                    f"{f.get('operator')}")
                 if f.get("propertyName") not in self.known_props(otype) | SYSTEM_PROPS:

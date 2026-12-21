@@ -355,16 +355,22 @@ def test_plus_addresses_are_possible_matches_never_ticked_never_auto_redacted(mo
 def test_address_inside_call_meeting_and_email_text(monkeypatch):
     hs, srv, c, _ = _live_on_dummy(monkeypatch, "dummy-sandbox-full", search_per_second=1000)
     try:
-        _person(hs, "priya.nair@example.com")
+        me = _person(hs, "priya.nair@example.com")
         call = _note(hs, "Voicemail: write to priya.nair@example.com instead.", kind="calls", field="hs_call_body")
         meet = _note(hs, "Attendees: priya.nair@example.com, ravi@example.com", kind="meetings", field="hs_meeting_body")
-        mail = _note(hs, "Forwarded from priya.nair@example.com", kind="emails", field="hs_email_text")
+        mail = _note(hs, "Forwarded from priya.nair@example.com", kind="emails", field="hs_email_text", contact=me)
+        subj = hs.add("emails", {"hs_email_subject": "Re: priya.nair@example.com renewal", "hs_timestamp": "2026-01-01"})
+        unlinked = _note(hs, "Forwarded from priya.nair@example.com", kind="emails", field="hs_email_text")
         title = hs.add("calls", {"hs_call_title": "Call with priya.nair@example.com", "hs_timestamp": "2026-01-01"})
         stranger = _note(hs, "Call priya.nair@example.com.au", kind="calls", field="hs_call_body")
         got = _find(c, "priya.nair@example.com")
-        for kind, rid in (("call", call), ("meeting", meet), ("email", mail), ("call", title)):
+        for kind, rid in (("call", call), ("meeting", meet), ("call", title), ("email", subj)):
             f = got[f"hubspot:{kind}/{rid}"]
             assert f.confidence == "high" and f.action == "redact" and f.matched_on == "text", (kind, rid)
+        assert got[f"hubspot:email/{mail}"].matched_on == "association"      # a linked email is found through its contact
+        # HubSpot cannot search email BODIES: an unlinked one is out of reach, and the plan says so (a note, not a gap)
+        assert f"hubspot:email/{unlinked}" not in got
+        assert any("bodies of emails" in n for n in c.search_notes) and not c.search_gaps
         assert f"hubspot:call/{stranger}" not in got
         out = c.erase_many([(f"hubspot:{k}/{i}", "redact") for k, i in (("call", call), ("meeting", meet), ("email", mail), ("call", title))],
                            ["priya.nair@example.com"], None)
@@ -372,7 +378,6 @@ def test_address_inside_call_meeting_and_email_text(monkeypatch):
         assert hs.objects["meetings"][meet]["properties"]["hs_meeting_body"] == "Attendees: [redacted], ravi@example.com"
         assert hs.objects["calls"][title]["properties"]["hs_call_title"] == "Call with [redacted]"
         assert "example.com.au" in hs.objects["calls"][stranger]["properties"]["hs_call_body"]    # untouched
-        assert c.leftover_scan("priya.nair@example.com") == ["hubspot:contact/%s" % next(iter(hs.objects["contacts"]))] or True
     finally:
         srv.stop()
 
@@ -495,20 +500,17 @@ def test_a_stale_search_index_does_not_list_deleted_records(monkeypatch):
 def test_a_filter_hubspot_refuses_is_isolated_and_named_not_fatal(monkeypatch):
     """Found on the real test account: searching email text answered 400 and the whole type was marked unreadable. Now each
     group is tried alone: the refused one is named in the plan, the rest still search."""
-    hs, srv, c, _ = _live_on_dummy(monkeypatch, "dummy-sandbox-full", reject_filters=("hs_email_text",), search_per_second=1000)
+    hs, srv, c, _ = _live_on_dummy(monkeypatch, "dummy-sandbox-full", reject_filters=("hs_meeting_body",), search_per_second=1000)
     try:
         _person(hs, "priya.nair@example.com")
         call = _note(hs, "Voicemail for priya.nair@example.com", kind="calls", field="hs_call_body")
-        mail = _note(hs, "Forwarded from priya.nair@example.com", kind="emails", field="hs_email_text")
+        meet = _note(hs, "Attendees: priya.nair@example.com", kind="meetings", field="hs_meeting_body")
+        title = hs.add("meetings", {"hs_meeting_title": "Sync with priya.nair@example.com", "hs_timestamp": "2026-01-01"})
         c.search_gaps, c.search_notes = [], []
         got = _find(c, "priya.nair@example.com")
-        assert f"hubspot:call/{call}" in got and f"hubspot:email/{mail}" not in got
-        assert any("hs_email_text" in g and "refused" in g and "not searched" in g for g in c.search_gaps)   # needs acknowledging
+        assert f"hubspot:call/{call}" in got and f"hubspot:meeting/{meet}" not in got
+        assert f"hubspot:meeting/{title}" in got                                                            # the other fields still search
+        assert any("hs_meeting_body" in g and "refused" in g and "not searched" in g for g in c.search_gaps)   # needs acknowledging
         assert not any("priya.nair@" in g for g in c.search_gaps)                                          # no address in the plan
-        # a refused filter that only widens the search (the +tag wildcard) is a note, not a gap
-        hs.reject_filters = {"hs_call_body"}
-        c.search_gaps, c.search_notes = [], []
-        _find(c, "priya.nair@example.com")
-        assert any("hs_call_body" in g for g in c.search_gaps)
     finally:
         srv.stop()

@@ -48,6 +48,12 @@ TEXT_FIELDS = {"note": ["hs_note_body"], "task": ["hs_task_body", "hs_task_subje
                "call": ["hs_call_body", "hs_call_title"],
                "meeting": ["hs_meeting_body", "hs_meeting_title", "hs_internal_meeting_notes"],
                "email": ["hs_email_text", "hs_email_subject"]}
+# The fields HubSpot lets us FILTER on. Email bodies cannot be searched through the API (CONTAINS_TOKEN on hs_email_text or
+# hs_email_html answers 400, seen on a real account): only the subject can. Emails linked to the person's contact are still
+# found through the association; the plan says plainly that unlinked email bodies are out of reach.
+SEARCH_FIELDS = {**TEXT_FIELDS, "email": ["hs_email_subject"]}
+EMAIL_BODY_NOTE = ("the bodies of emails that are not linked to the person's contact cannot be searched through HubSpot's API "
+                   "(only subjects can). Emails linked to the person are still found. Check HubSpot's own email search by hand.")
 # activity type (URL name) -> pointer name
 ACTIVITIES = {"calls": "call", "notes": "note", "emails": "email", "meetings": "meeting", "tasks": "task"}
 PLURAL = {v: k for k, v in ACTIVITIES.items()}
@@ -319,7 +325,7 @@ class HubSpotLiveConnector(Connector):
         +tag form of the mailbox is returned too, as (kind, record) with record["_relation"] = "variant"."""
         out = []
         base, wild = self._plus_forms(email)
-        for kind, fields in TEXT_FIELDS.items():
+        for kind, fields in SEARCH_FIELDS.items():
             # HubSpot does not say how it splits text into tokens. Ask both ways: the whole address as one token, and
             # every piece of it (asha AND rao AND example AND com) in the same field. Each hit is then confirmed below.
             pieces = [x for x in re.split(r"[^a-z0-9]+", email) if x][:6]
@@ -363,7 +369,9 @@ class HubSpotLiveConnector(Connector):
         """Notes, tasks, calls, meetings and emails whose text holds the phone number in any common writing. Confirmed
         against the text with the number-aware pattern, so +91 98000 00222 and 098000-00222 are the same number."""
         out = []
-        for kind, fields in TEXT_FIELDS.items():
+        for kind, fields in SEARCH_FIELDS.items():
+            if kind == "email":
+                continue   # subjects do not hold numbers, and bodies cannot be searched
             groups = [{"filters": [{"propertyName": f, "operator": "CONTAINS_TOKEN", "value": t} for t in toks]}
                       for f in fields[:1] for toks in self._phone_token_groups(digits)]   # the body; titles rarely hold numbers
             try:
@@ -539,6 +547,7 @@ class HubSpotLiveConnector(Connector):
                 summary="Note that names the person but holds no address or number (possible match, not ticked: another "
                         "person may share the name; edit by hand if it is them)",
                 action="redact", confidence="low", record_date=n.get("properties", {}).get("hs_timestamp")))
+        self._note(EMAIL_BODY_NOTE[0].upper() + EMAIL_BODY_NOTE[1:])
         self._note("HubSpot's recycling bin was not searched: its search cannot see archived records, so a contact or "
                    "activity deleted within the last 90 days may still be restorable there. Check it by hand.")
         return findings

@@ -264,10 +264,17 @@ answer key (`low_only`). Exact-address matching stays strict.
 | What | How it is found | What ticking it does |
 | --- | --- | --- |
 | `+tag` form of the mailbox (`priya.nair+news@` vs `priya.nair@`), on a contact or in text | contact and text search with HubSpot's `*` wildcard, then confirmed as the same mailbox | contact: left to the person; text: the tagged address is cut, only if the record does not hold the exact address |
-| Her address inside call, meeting and email text (and the first line of each) | text search of all five activity types, whole address only | the address is cut (an exact address is ticked by default, like notes) |
+| Her address inside call and meeting text, and email subjects | text search, whole address only | the address is cut (an exact address is ticked by default, like notes) |
 | A note, call, meeting or email holding only her phone number, in any writing (`+91 98000 00222`, `098000-00222`) | phone search of the body, confirmed with the number-aware pattern; skipped, and the plan says so, when the number is on more than 3 contacts | the number is cut. The shared-phone caution is kept in the plan |
 | Her address spelled out (`priya.nair at example dot com`, `[at]`, `(dot)`) | the pieces search, confirmed by pattern | the spelled address is cut |
 | A note that names her (first and last name) but holds no address | name search of notes; dropped if the note has any address, or is attached to any contact | nothing can be cut by address: it becomes a **manual task** (a person edits it), never a false "redacted" |
+
+**Email bodies cannot be searched.** HubSpot's API refuses a text filter on `hs_email_text` and `hs_email_html` (HTTP 400,
+seen on a real account); only the subject can be filtered. Emails linked to the person's contact are still found through
+the association. Every plan therefore carries a plain line saying that the bodies of emails *not* linked to the person
+cannot be searched through the API and need a manual look in HubSpot. It is a note, not a gap that needs acknowledging.
+Every search hit is also read back before it is listed, so records deleted minutes ago (HubSpot's search index lags) are
+not planned.
 
 Name-only matches are capped at 25 per request (the plan says how many more there were). The recycling bin is named on
 every plan, in the report and on the request page: HubSpot's search cannot see archived records, so a contact or
