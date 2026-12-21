@@ -89,6 +89,8 @@ def test_full_erasure_flow(client):
     assert db.get_request(conn, rid)["status"] == "closed"
     hub = {r["pointer"]: r["result"] for r in conn.execute("SELECT * FROM manifest_items") if r["store"] == "hubspot"}
     # Rule 8(3): the person's own records are held (restricted copy for a year); only the shared note is redacted.
+    from tests.conftest import assert_every_held_item_is_tracked
+    assert assert_every_held_item_is_tracked(conn) >= 15
     assert hub == {"hubspot:contact/101": "held", "hubspot:call/c1": "held",
                    "hubspot:note/n1": "held", "hubspot:note/n2": "redacted"}
     hubspot = ALL_CONNECTORS[0]
@@ -245,3 +247,22 @@ def test_the_page_says_when_something_is_deleted_now_and_the_hold_button_names_t
     import re
     assert re.search(r'data-until="\d{4}-\d{2}-\d{2}"', page)
     assert "HELD until <b>" in page and re.search(r"HELD until <b>\d{1,2} [A-Z][a-z]{2} \d{4}</b>", page)
+
+
+def test_the_plan_explains_each_hold_date_and_says_when_a_record_cannot_be_locked(client, monkeypatch):
+    from app.connectors import ALL_CONNECTORS
+    hub = next(c for c in ALL_CONNECTORS if c.name == "hubspot")
+    monkeypatch.setattr(hub, "can_lock", lambda ptr: "contact/" in ptr, raising=False)   # as live HubSpot in full mode
+    rid = discovered(client)
+    page = client.get(f"/requests/{rid}").text
+    assert "one year after this record&#39;s own date" in page or "one year after this record's own date" in page
+    assert "It cannot be locked in hubspot" in page and "Locked and restricted, deleted automatically then" in page
+
+
+def test_live_hubspot_can_lock_only_contacts_unless_minimal(monkeypatch):
+    from app.connectors.hubspot_live import HubSpotLiveConnector
+    c = HubSpotLiveConnector()
+    monkeypatch.delenv("ERASURE_DESK_HELD_COPY", raising=False)
+    assert c.can_lock("hubspot:contact/1") and not c.can_lock("hubspot:note/2") and not c.can_lock("hubspot:call/3")
+    monkeypatch.setenv("ERASURE_DESK_HELD_COPY", "minimal")
+    assert c.can_lock("hubspot:note/2")      # cut down to the whitelist: that is its lock

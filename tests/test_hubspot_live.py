@@ -259,7 +259,14 @@ def test_full_request_with_the_live_connector_against_the_fake(monkeypatch, tmp_
     ids = [r["id"] for r in conn.execute("SELECT id FROM manifest_items WHERE include_item = 1")]
     erasure.approve(conn, rid, "priya", "test", "asha.rao@example.com", include_ids=ids, confirm_count=len(ids))
     out = erasure.erase(conn, rid, "bot", [live])
-    assert out.get("redacted") == 1 and out.get("held") == 1 and out.get("manual_task", 0) == 2   # contact held; call+note need a person
+    # the contact is locked; the call and the note cannot be tagged in HubSpot, but are still HELD and tracked (not "manual")
+    assert out.get("redacted") == 1 and out.get("held") == 3 and out.get("manual_task", 0) == 0
+    holds = {h["pointer"]: h for h in conn.execute("SELECT * FROM holds WHERE request_id = ?", (rid,))}
+    assert set(holds) == {"hubspot:contact/101", "hubspot:call/11", "hubspot:note/21"}
+    assert holds["hubspot:contact/101"]["restricted"] == 1 and holds["hubspot:call/11"]["restricted"] == 0
+    assert all(h["hold_until"] and h["status"] == "held" for h in holds.values())
+    items = {r["pointer"]: r for r in conn.execute("SELECT * FROM manifest_items WHERE request_id = ?", (rid,))}
+    assert "cannot lock" in items["hubspot:call/11"]["note"]
     assert db.get_request(conn, rid)["status"] == "erased"
     from app import ad_audiences
     assert "hubspot_optout" in {t["platform"] for t in ad_audiences.tasks(conn, rid) if t["status"] == "open"}

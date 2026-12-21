@@ -544,3 +544,39 @@ def test_a_clean_research_clears_the_incomplete_banner_and_the_notes_stay_visibl
         assert me
     finally:
         srv.stop()
+
+
+def test_a_held_note_that_hubspot_cannot_lock_is_still_tracked_and_deleted_by_the_timer(monkeypatch, tmp_path):
+    """Found on the real test account: in full mode a linked note cannot be tagged, the connector said 'manual task', and
+    the note was never added to the holds table, so nothing would ever delete it or remind anyone."""
+    monkeypatch.setattr("app.db.DB_PATH", str(tmp_path / "h.db"))
+    monkeypatch.setenv("ERASURE_DESK_HUBSPOT_SETTLE_SECONDS", "0")
+    hs, srv, c, _ = _live_on_dummy(monkeypatch, "dummy-sandbox-full", search_per_second=1000)
+    try:
+        from datetime import date, timedelta
+        from app import db, erasure, holds
+        from app.discovery import run_discovery
+        from tests.conftest import assert_every_held_item_is_tracked
+        me = _person(hs, "david.bloch@example.com")
+        note = _note(hs, "Asked about pricing.", contact=me)
+        call = _note(hs, "Intro call", contact=me, kind="calls", field="hs_call_body")
+        conn = db.connect()
+        rid = db.create_request(conn, "david.bloch@example.com", None, "dashboard", "erasure", "t")
+        erasure.verify_identity(conn, rid, "t", "replied from the same address")
+        run_discovery(conn, rid, "t", [c])
+        ids = [r["id"] for r in conn.execute("SELECT id FROM manifest_items WHERE request_id = ? AND include_item = 1", (rid,))]
+        erasure.approve(conn, rid, "priya", "t", "david.bloch@example.com", include_ids=ids, confirm_count=len(ids))
+        erasure.erase(conn, rid, "bot", [c])
+        res = {r["pointer"]: r["result"] for r in conn.execute("SELECT pointer, result FROM manifest_items WHERE request_id = ?", (rid,))}
+        assert res[f"hubspot:note/{note}"] == "held" and res[f"hubspot:call/{call}"] == "held"      # not 'manual_task'
+        assert assert_every_held_item_is_tracked(conn, rid) == 3
+        h = {x["pointer"]: x for x in conn.execute("SELECT * FROM holds WHERE request_id = ?", (rid,))}
+        assert h[f"hubspot:note/{note}"]["restricted"] == 0 and h[f"hubspot:contact/{me}"]["restricted"] == 1
+        assert not hs.objects["notes"][note]["archived"]                                              # still there until its date
+        # the timer deletes it when it falls due (the contact's own permanent delete may have taken it already)
+        out = holds.run_due(conn, [c], date.today() + timedelta(days=400))
+        assert out["deleted"] == 3 and out["manual"] == 0
+        assert hs.objects["notes"].get(note) is None or hs.objects["notes"][note]["archived"]
+        assert {x["status"] for x in conn.execute("SELECT status FROM holds WHERE request_id = ?", (rid,))} == {"deleted"}
+    finally:
+        srv.stop()

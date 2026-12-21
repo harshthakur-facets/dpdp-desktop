@@ -594,6 +594,16 @@ class HubSpotLiveConnector(Connector):
                     raise
         self._props_ready = True
 
+    def can_lock(self, pointer: str) -> bool:
+        """A contact can be tagged as held. Other records cannot be tagged in HubSpot: in minimal mode they are cut down to
+        the whitelist (that is their lock); in full mode they stay as they are until the timer deletes them."""
+        from app import minimise
+        try:
+            kind, _ = self._split(pointer)
+        except ValueError:
+            return False
+        return kind == "contact" or minimise.mode() == "minimal"
+
     def lock(self, pointer: str, email: str, until: str) -> str:
         """Contacts: opt out of email and tag as held. In minimal mode the held copy is also cut down to the whitelist in
         app/minimise.py, as the mock connectors do. Other records cannot be tagged: in full mode a person must handle them;

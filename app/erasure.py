@@ -314,12 +314,20 @@ def erase(conn, rid: int, actor: str, connectors=None) -> dict:
             try:
                 if it["action"] == "hold":
                     result = c.lock(it["pointer"], req["email"], it["hold_until"])
-                    if result == "held":
+                    if result in ("held", "manual_task"):
+                        # Every held record is tracked in the holds table with its date, whether or not the store could
+                        # lock it: the timer then deletes it (or raises a manual task) on that date.
+                        locked = result == "held"
                         conn.execute(
-                            "INSERT INTO holds (request_id, store, pointer, retention_class, basis, held_at, hold_until, status) "
-                            "VALUES (?,?,?,?,?,?,?,'held')",
+                            "INSERT INTO holds (request_id, store, pointer, retention_class, basis, held_at, hold_until, status, restricted) "
+                            "VALUES (?,?,?,?,?,?,?,'held',?)",
                             (rid, it["store"], it["pointer"], it["retention_class"],
-                             retention_policy.basis(it["retention_class"]), db.now(), it["hold_until"]))
+                             retention_policy.basis(it["retention_class"]), db.now(), it["hold_until"], 1 if locked else 0))
+                        if not locked:
+                            result = "held"
+                            conn.execute("UPDATE manifest_items SET note = ? WHERE id = ?",
+                                         (f"{it['store']} cannot lock this kind of record: it stays as it is, still visible there, "
+                                          f"until {it['hold_until']}, when the timer deletes it", it["id"]))
                 else:
                     result = "redacted"
                     saw_manual = changed_any = False

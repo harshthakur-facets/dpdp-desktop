@@ -54,3 +54,15 @@ def finish_ad_tasks(client, rid, who="meera"):
     for t in ad_audiences.tasks(conn, int(rid)):
         if t["status"] == "open":
             client.post(f"/requests/{rid}/tasks/{t['id']}", data={"done_by": who, "note": "removed from the audience, size checked"})
+
+
+def assert_every_held_item_is_tracked(conn, rid=None):
+    """No held record may be forgotten: every item that ended 'held' is in the holds table with a date, so the timer
+    deletes it (or raises a manual task) when it falls due."""
+    q = "SELECT * FROM manifest_items WHERE result = 'held'" + (" AND request_id = ?" if rid else "")
+    items = conn.execute(q, (rid,) if rid else ()).fetchall()
+    holds = {(h["request_id"], h["pointer"]): h for h in conn.execute("SELECT * FROM holds")}
+    missing = [i["pointer"] for i in items if (i["request_id"], i["pointer"]) not in holds]
+    assert not missing, f"held but not in the holds table: {missing}"
+    assert all(holds[(i["request_id"], i["pointer"])]["hold_until"] for i in items)
+    return len(items)

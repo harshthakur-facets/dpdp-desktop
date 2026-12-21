@@ -75,6 +75,11 @@ class Connector:
         records the end date. Returns 'held'. Connectors that cannot do this return 'manual_task'."""
         return "manual_task"
 
+    def can_lock(self, pointer: str) -> bool:
+        """True if lock() really restricts this record in the store. False: the record can only be kept as it is until
+        its date (the desk still tracks it in the holds table and the timer deletes it then)."""
+        return True
+
     def peek(self, pointer: str, fields: list[str]) -> dict:
         """Vault read of one held record: returns ONLY the named fields. Default: not supported (a person must look by hand)."""
         raise NotImplementedError

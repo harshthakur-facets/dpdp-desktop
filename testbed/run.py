@@ -198,6 +198,10 @@ def run(data_dir: Path, work_dir: Path, out_dir: Path, today: date | None = None
             if p["approve"] and p["key"] in approved:
                 st = db.get_request(conn, approved[p["key"]]["rid"])["status"]
                 ck.check(st == "closed", f"request for {p['name']} is closed", st)
+        held_items = conn.execute("SELECT request_id, pointer FROM manifest_items WHERE result = 'held'").fetchall()
+        tracked = {(h["request_id"], h["pointer"]) for h in conn.execute("SELECT request_id, pointer FROM holds WHERE hold_until IS NOT NULL")}
+        ck.check(held_items and all((i["request_id"], i["pointer"]) in tracked for i in held_items),
+                 f"every one of the {len(held_items)} held records is in the holds table with an end date (none forgotten)")
         for p in cases["personas"]:
             if not p["approve"]:
                 rid = _rid(conn, p["email"])

@@ -251,14 +251,19 @@ def run(quick: bool = False, chaos: float = 0.0, strict_tokens: bool = False, bu
         # --- 4. The hold timer ---------------------------------------------------------------------------------------
         print("\nHold timer")
         before = objs()
+        n_due_today = conn.execute("SELECT COUNT(*) FROM holds WHERE status = 'held' AND hold_until <= ?", (date.today().isoformat(),)).fetchone()[0]
+        n_due_2028 = conn.execute("SELECT COUNT(*) FROM holds WHERE status = 'held' AND hold_until > ? AND hold_until <= '2028-01-01'",
+                                  (date.today().isoformat(),)).fetchone()[0]
         today = holds.run_due(conn, [live()], date.today())
         mid = objs()
         later = holds.run_due(conn, [live()], date(2028, 1, 1))
         after = objs()
         due_now = [w for w in order if w != "meera"]
-        ck.check(today["deleted"] == len(due_now), f"today: {len(due_now)} held contacts past their year are deleted",
-                 str(today))
-        ck.check(later["deleted"] == 1, "in 2028: Meera's contact (held from Nov 2026) is deleted", str(later))
+        # every held record is tracked: contacts AND the activities HubSpot cannot lock; the timer deletes them all on their date
+        ck.check(today["deleted"] == n_due_today and n_due_today >= len(due_now),
+                 f"today: all {n_due_today} held records past their year (contacts and activities) are deleted", str(today))
+        ck.check(later["deleted"] == n_due_2028 and n_due_2028 >= 1,
+                 f"in 2028: the {n_due_2028} records held from Nov 2026 (Meera's contact and note) are deleted", str(later))
         for who in order:
             cid = expect[who]["contact"]
             gone = cid not in after["contacts"]

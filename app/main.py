@@ -42,6 +42,7 @@ def _nicedate(value) -> str:
 
 
 templates.env.filters["nicedate"] = _nicedate
+templates.env.globals["today_iso"] = lambda: __import__("datetime").date.today().isoformat()
 
 # Automatic mailbox polling: set ERASURE_DESK_POLL_SECONDS=60 to check the DPO mailbox every minute.
 def _poll_loop(seconds: int):
@@ -211,7 +212,15 @@ def request_detail(request: Request, rid: int, error: Optional[str] = None):
         for c in ALL_CONNECTORS:
             n, low = counts.get(c.name, [0, 0])
             per_store.append({"name": c.name, "label": mode_label(c)["label"], "found": n, "possible": low})
-    items = [{**dict(r), "chain": _chain(r)} for r in items]
+    by_store = {c.name: c for c in ALL_CONNECTORS}
+
+    def _lockable(r) -> bool:
+        c = by_store.get(r["store"])
+        try:
+            return True if c is None else bool(c.can_lock(r["pointer"]))
+        except Exception:
+            return True
+    items = [{**dict(r), "chain": _chain(r), "lockable": _lockable(r)} for r in items]
     return templates.TemplateResponse(request, "request.html", {
         "req": req, "items": items, "events": events, "error": error, "operator": OPERATOR, "guard": guard, "tasks": tasks,
         "verified": verified, "searched": searched, "per_store": per_store,

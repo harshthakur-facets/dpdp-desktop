@@ -77,7 +77,12 @@
 </div>
 {% macro plan_text(i) -%}
   {%- if i.action == "show" -%}SHOWN to the person in the access report. Nothing is held, changed or deleted.
-  {%- elif i.action == "hold" -%}HELD until <b>{{ i.hold_until|nicedate }}</b>: locked and kept for the legal period ({{ i.retention_class }}), deleted automatically then. <b>Not deleted today.</b>
+  {%- elif i.action == "hold" -%}
+    {%- if i.hold_until and i.hold_until <= today_iso() -%}HELD only until <b>today</b>: its year (from its own date{% if i.record_date %}, {{ i.record_date|nicedate }}{% endif %}) is already up, so the timer deletes it as soon as it runs.
+    {%- else -%}HELD until <b>{{ i.hold_until|nicedate }}</b>: one year after this record's own date{% if i.record_date %} ({{ i.record_date|nicedate }}){% endif %}, {{ i.retention_class }}.
+      {%- if i.lockable %} Locked and restricted, deleted automatically then. <b>Not deleted today.</b>
+      {%- else %} <b>It cannot be locked in {{ i.store }}</b>: it stays there as it is, still visible, until then, and is deleted automatically then. <b>Not deleted today.</b>{% endif -%}
+    {%- endif -%}
   {%- elif i.action == "redact" -%}Person's email and phone cut out now; the record stays
   {%- else -%}DELETED now{%- endif -%}
 {%- endmacro %}

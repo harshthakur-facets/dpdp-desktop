@@ -173,6 +173,16 @@ Platform limits worth knowing if a contact-based list is found: Google website r
 (membership ends with the list's duration, max 540 days); LinkedIn contact-list audiences must be re-uploaded without the
 person; Meta and Google Customer Match can remove one person.
 
+## Held records are always tracked
+
+Every record that ends "held" is in the holds table with an end date, even when its store cannot lock it. HubSpot cannot
+tag a note, call, email, meeting or task as held (in full mode; in minimal mode they are cut down, which is their lock):
+those records stay in HubSpot exactly as they are, still visible, marked "not locked in the store" in the holds table
+(`restricted = 0`) and in the plan ("It cannot be locked in hubspot"), and the hold timer deletes them on their date, or
+records a manual task if its connector cannot delete. A test fails if any held item is missing from the holds table.
+The end date is one year after the record's own date (Rule 8(3), schedule v3), so records of the same person can end on
+different days; a record whose year is already up says so and is deleted as soon as the timer runs.
+
 ## Locked vault (held records)
 
 Records held under legal retention are sealed: discovery skips them and the Held records page shows only a pointer.

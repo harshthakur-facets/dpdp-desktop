@@ -129,7 +129,7 @@ _ADDED_COLUMNS = {
                  "aliases": "TEXT", "seeds": "TEXT"},
     "manifest_items": {"action": "TEXT", "result": "TEXT", "confidence": "TEXT DEFAULT 'high'", "record_date": "TEXT",
                        "include_item": "INTEGER DEFAULT 1", "hold_until": "TEXT", "hops": "TEXT", "score": "REAL", "note": "TEXT"},
-    "holds": {"frozen_reason": "TEXT"},
+    "holds": {"frozen_reason": "TEXT", "restricted": "INTEGER DEFAULT 1"},   # restricted 0: could not be locked in its store
 }
 
 
