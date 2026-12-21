@@ -31,11 +31,15 @@ def find_all(connectors, req):
     Returns (findings, stats). The same function builds the plan a person sees AND the fresh plan re-checked just before
     anything is changed, so the two can only differ if the data changed."""
     found: dict = {}
+    gaps: list = []
     for c in connectors:
+        if hasattr(c, "search_gaps"):
+            c.search_gaps = []
         for f in discover_all(c, req):
             f.score = 1.0 if f.confidence == "high" else 0.6
             f.hops = [{"via": f.matched_on, "score": f.score, "text": f"request {f.matched_on} matched {f.pointer}"}]
             found[f.pointer] = f
+        gaps += [g for g in getattr(c, "search_gaps", []) if g not in gaps]
     sd = db.seeds(req)
     res = jump.run(list(connectors), db.identifiers(req), req["phone"] or "", sd["names"], sd["addresses"])
     for ptr, cd in res.cands.items():
@@ -56,6 +60,8 @@ def find_all(connectors, req):
                 and _digits_in(req["phone"]) in res.common_phones]:
         del found[ptr]
     res.stats["common_phones"] = sorted(res.common_phones)
+    if gaps:   # parts of a store that could not be read: the plan must say so, never look complete
+        res.stats["unsearched"] = "; ".join(gaps)
     return list(found.values()), res.stats
 
 
@@ -126,6 +132,9 @@ def run_discovery(conn, request_id: int, actor: str, connectors=None) -> int:
         db.audit(conn, request_id, actor, "discovery_ran", {"store": c.name, "found": len(findings)})
         total += len(findings)
     _extend_parents(conn, request_id, connectors)
+    if stats.get("unsearched"):
+        db.audit(conn, request_id, actor, "search_incomplete", {"not_searched": stats["unsearched"]})
+        db.flag(conn, request_id, "the search is incomplete: " + stats["unsearched"])
     db.audit(conn, request_id, actor, "jump_ran", {k: (v if not isinstance(v, list) else len(v)) for k, v in stats.items()})
     if req["status"] in ("received", "verified", "discovered"):
         db.set_status(conn, request_id, "discovered")

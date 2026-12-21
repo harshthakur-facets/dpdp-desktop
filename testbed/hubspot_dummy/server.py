@@ -19,6 +19,7 @@ What it models (each one is something the real connector depends on):
     with X-HubSpot-RateLimit-* headers, and search at 5 requests a second per account with no such headers.
     429 answers carry no Retry-After header unless asked (HubSpot's usually do not).
   * Chaos: a fraction of answers can be turned into 429 or 502 on purpose, from a fixed seed so runs repeat.
+  * Batch archive and batch update (100 ids a call). `unreadable` types answer 403 MISSING_SCOPES to every call.
   * Read-only properties (system, calculated, hs_email_optout) answer 400 READ_ONLY_VALUE, as HubSpot does. Addresses are
     stored in lower case. POST /communication-preferences/v4/statuses/{email}/unsubscribe-all?channel=EMAIL opts out.
   * GET /crm/v3/properties/{type}: every property with its read-only flag (used to cut a held copy down to a whitelist).
@@ -149,7 +150,7 @@ class ApiError(Exception):
 class DummyHubSpot:
     def __init__(self, seed=None, burst_limit: int = 100, search_per_second: int = 5, chaos: float = 0.0,
                  chaos_seed: int = 7, send_retry_after: bool = False, tokeniser: str = "words",
-                 tokens: Optional[dict] = None, clock=time.monotonic):
+                 tokens: Optional[dict] = None, clock=time.monotonic, unreadable: tuple = ()):
         self.lock = threading.RLock()
         self.burst_limit, self.search_per_second = burst_limit, search_per_second
         self.chaos, self.send_retry_after = chaos, send_retry_after
@@ -157,6 +158,7 @@ class DummyHubSpot:
         self.tok = Tokeniser(tokeniser)
         self.tokens = dict(tokens or TOKENS)
         self.clock = clock
+        self.unreadable = set(unreadable)   # object types the token may not read at all (as a missing granular scope does)
         self._seed = seed
         self.reset()
 
@@ -437,6 +439,8 @@ def make_app(hs: Optional[DummyHubSpot] = None) -> FastAPI:
     def otype_ok(otype: str) -> None:
         if otype not in OBJECT_TYPES:
             raise ApiError(400, "VALIDATION_ERROR", f"Unable to infer object type from: {otype}")
+        if otype in hs.unreadable:
+            hs.need(set(), [f"crm.objects.{otype}.read"])   # always refuses, with HubSpot's MISSING_SCOPES body
 
     def wrap(fn):
         @functools.wraps(fn)  # keeps the signature so FastAPI still sees the path parameters
@@ -537,6 +541,39 @@ def make_app(hs: Optional[DummyHubSpot] = None) -> FastAPI:
         hs.need(request.state.scopes, _scope(otype, "write"))
         hs.archive(otype, oid)
         return Response(status_code=204)
+
+    @app.post("/crm/v3/objects/{otype}/batch/archive")
+    @wrap
+    async def batch_archive(request: Request, otype: str):
+        """At most 100 ids. Ids that do not exist (or are already archived) are skipped silently, as HubSpot does: 204."""
+        otype_ok(otype)
+        hs.need(request.state.scopes, _scope(otype, "write"))
+        inputs = (await body_of(request)).get("inputs") or []
+        if len(inputs) > 100:
+            raise ApiError(400, "VALIDATION_ERROR", "inputs: size must be between 1 and 100")
+        for i in inputs:
+            rec = hs.objects.get(otype, {}).get(str(i.get("id")))
+            if rec is not None and not rec["archived"]:
+                hs.archive(otype, str(i["id"]))
+        return Response(status_code=204)
+
+    @app.post("/crm/v3/objects/{otype}/batch/update")
+    @wrap
+    async def batch_update(request: Request, otype: str):
+        otype_ok(otype)
+        hs.need(request.state.scopes, _scope(otype, "write"))
+        inputs = (await body_of(request)).get("inputs") or []
+        if len(inputs) > 100:
+            raise ApiError(400, "VALIDATION_ERROR", "inputs: size must be between 1 and 100")
+        out = []
+        for i in inputs:
+            props = i.get("properties") or {}
+            hs.check_writable(otype, props)
+            rec = hs.get_live(otype, str(i.get("id")))
+            rec["properties"].update({k: _store(k, v) for k, v in props.items()})
+            rec["updatedAt"] = _now_iso()
+            out.append(hs.shape(otype, rec, list(props)))
+        return {"status": "COMPLETE", "results": out}
 
     @app.get("/crm/v4/objects/{otype}/{oid}/associations/{to_type}")
     @wrap

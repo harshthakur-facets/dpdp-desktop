@@ -52,8 +52,9 @@ def main() -> None:
         case = CASES[name]
         t0 = time.time()
         try:
+            hs.search_gaps = []
             found = hs.discover(case["email"], case["phone"])
-            err = None
+            err = ("NOT SEARCHED: " + "; ".join(hs.search_gaps)) if hs.search_gaps else None
         except Exception as e:  # noqa: BLE001 - report, carry on with the next case
             found, err = [], f"{type(e).__name__}: {str(e)[:300]}"
         secs = time.time() - t0
@@ -86,8 +87,16 @@ def main() -> None:
             hold = name == "arjun"
             t0 = time.time()
             outcomes: dict[str, int] = {}
+            # Activities go in batches of 100 (as the desk's erase does); contacts one at a time.
+            batch = [(f.pointer, f.action) for f in found if f.confidence == "high" and f.record_type != "contact"
+                     and not (hold and f.action == "hold")]
+            try:
+                for r in hs.erase_many(batch, [case["email"]], case["phone"]).values():
+                    outcomes[r] = outcomes.get(r, 0) + 1
+            except Exception as e:  # noqa: BLE001
+                outcomes["ERROR batch " + type(e).__name__ + ": " + str(e)[:160]] = len(batch)
             for f in found:
-                if f.confidence != "high":
+                if f.confidence != "high" or f.record_type != "contact":
                     continue  # a person would have to tick it; the hunt never does
                 try:
                     if hold and f.record_type == "contact":

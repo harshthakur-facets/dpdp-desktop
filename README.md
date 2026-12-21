@@ -239,6 +239,20 @@ It also models GDPR delete and the blocklist, 429s with HubSpot's headers and no
 - The contact's permanent delete also takes its tasks, so the later delete of that task finds nothing. It is now recorded
   as "already gone", not as a failure.
 
+**Found by the large seeded run on the test account (`testbed/hubspot_live_seed.py`, `hubspot_live_hunt.py`), fixed:**
+- An address now only matches as a whole address, in search and in redaction: `priya.nair@example.com` no longer
+  matches (or damages) `priya.nair@example.com.au` or `xpriya.nair@example.com`.
+- A record type the token cannot read (for example email activities without their scope) no longer blanks the whole
+  search. The other types are still searched, the request is flagged "search incomplete" naming what was skipped, and
+  approval needs that gap acknowledged. Contacts remain the core: if they cannot be read, the search fails outright.
+- Deletes and redactions of activities go 100 at a time (batch archive, batch read + update); contacts still go one by
+  one through the permanent GDPR delete. Rate-limited answers back off 1, 2, 4, 8, 10 seconds.
+
+**Known gaps, not fixed** (the hunt reports them as such): a `+tag` variant of the address on another contact
+(shown only by the mock and jump search, not the live connector); the address written inside call, email or meeting
+text (only notes and tasks are text-searched); notes that carry only the phone number, or the address spelled
+"priya dot nair at example dot com", or only the person's name; and anything already in HubSpot's recycling bin.
+
 **What a dummy cannot prove.** These need the sandbox:
 - **API drift.** HubSpot is moving to date-versioned paths (`/crm/objects/2026-09/...`). The connector uses `/crm/v3` and `/crm/v4`, which are still documented, but no retirement date has been checked.
 - **Text search.** HubSpot does not publish how it tokenises note text. The connector searches the whole address and its pieces, and confirms every hit against the text. `--strict-tokens` shows the pessimistic case still works, but only a real account proves it.

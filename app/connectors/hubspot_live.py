@@ -33,6 +33,7 @@ from typing import Optional
 import httpx
 
 from app.connectors.base import Connector, Finding, fingerprint
+from app.matching import mentions, redact_text
 
 BASE_URL = "https://api.hubapi.com"
 CONTACT_PROPS = ["email", "hs_additional_emails", "phone", "mobilephone", "firstname", "lastname", "jobtitle", "company",
@@ -46,7 +47,8 @@ TEXT_FIELDS = {"note": ["hs_note_body"], "task": ["hs_task_body", "hs_task_subje
 # activity type (URL name) -> pointer name
 ACTIVITIES = {"calls": "call", "notes": "note", "emails": "email", "meetings": "meeting", "tasks": "task"}
 PLURAL = {v: k for k, v in ACTIVITIES.items()}
-MAX_RETRIES = 3
+MAX_RETRIES = 5
+BATCH = 100   # HubSpot batch archive / read / update take at most 100 ids a call
 # Minimal held copies (ERASURE_DESK_HELD_COPY=minimal, see app/minimise.py): the HubSpot names of the fields minimise.KEEP
 # keeps. "id" is the record id and "contact_id" the association, both kept anyway; "last_activity" is HubSpot's own
 # read-only lastmodifieddate. The email is kept only as a keyed hash, in a custom property, because HubSpot's email
@@ -82,6 +84,7 @@ class HubSpotLiveConnector(Connector):
         self._props_ready = False
         self._followups: list[str] = []
         self._wrote = False
+        self.search_gaps: list[str] = []   # parts that could not be read in the searches so far (read by discovery)
 
     def __repr__(self) -> str:  # never show anything configurable
         return "HubSpotLiveConnector()"
@@ -117,10 +120,11 @@ class HubSpotLiveConnector(Connector):
                 raise HubSpotError(f"could not reach HubSpot ({type(e).__name__})") from None
             if r.status_code == 429 or r.status_code >= 500:
                 if attempt < MAX_RETRIES:
+                    # HubSpot's 429s rarely carry Retry-After: back off 1, 2, 4, 8, 10 s (its burst window is 10 s)
                     try:
-                        delay = min(float(r.headers.get("Retry-After", 1)), 10.0)
-                    except ValueError:
-                        delay = 1.0
+                        delay = min(float(r.headers["Retry-After"]), 10.0)
+                    except (KeyError, ValueError):
+                        delay = min(2.0 ** attempt, 10.0)
                     self._sleep(delay)
                     continue
             if r.status_code == 404 and allow_404:
@@ -192,11 +196,25 @@ class HubSpotLiveConnector(Connector):
                 groups.append({"filters": [{"propertyName": f, "operator": "CONTAINS_TOKEN", "value": email}]})
                 if len(pieces) > 1:
                     groups.append({"filters": [{"propertyName": f, "operator": "CONTAINS_TOKEN", "value": x} for x in pieces]})
-            for r in self._search(PLURAL[kind], groups, fields + ["hs_timestamp"]):
-                text = " ".join((r.get("properties", {}).get(f) or "") for f in fields).lower()
-                if email in text:
+            try:
+                rows = self._search(PLURAL[kind], groups, fields + ["hs_timestamp"])
+            except HubSpotError as e:
+                self._gap(f"{PLURAL[kind]} text", e)
+                continue
+            for r in rows:
+                text = " ".join((r.get("properties", {}).get(f) or "") for f in fields)
+                # Whole address only: priya.nair@example.com must not match inside priya.nair@example.com.au
+                if mentions(text, email):
                     out.append((kind, r))
         return out
+
+    def _gap(self, what: str, e: Exception) -> None:
+        """A part of HubSpot that could not be read. It is NOT treated as empty: the plan says it was not searched."""
+        code = re.search(r"\((\d{3})\)|returned (\d{3})", str(e))
+        status = (code.group(1) or code.group(2)) if code else "error"
+        msg = f"HubSpot {what} could not be read ({status}{': missing scope' if status in ('401', '403') else ''}), not searched"
+        if msg not in self.search_gaps:
+            self.search_gaps.append(msg)
 
     @staticmethod
     def _emails_of(p: dict) -> list[str]:
@@ -210,7 +228,7 @@ class HubSpotLiveConnector(Connector):
         findings: list[Finding] = []
         contact_ids: list[str] = []
         low: set[str] = set()
-        for c in self._contacts(email_n, phone_n):
+        for c in self._contacts(email_n, phone_n):   # contacts are the core: if they cannot be read, the search fails
             cid, p = str(c["id"]), c.get("properties", {})
             by_email = email_n in self._emails_of(p)
             by_secondary = by_email and (p.get("email") or "").lower() != email_n
@@ -230,10 +248,14 @@ class HubSpotLiveConnector(Connector):
         linked: set[str] = set()
         for cid in contact_ids:
             for assoc, singular in ACTIVITIES.items():
-                ids = [i for i in self._associated_ids(cid, assoc) if f"{singular}/{i}" not in linked]
+                try:   # one unreadable type (e.g. emails without their scope) must not blank the whole search
+                    ids = [i for i in self._associated_ids(cid, assoc) if f"{singular}/{i}" not in linked]
+                    props = self._batch_read(assoc, ids, ["hs_timestamp"]) if ids else {}
+                except HubSpotError as e:
+                    self._gap(f"{assoc} linked to contacts", e)
+                    continue
                 if not ids:
                     continue
-                props = self._batch_read(assoc, ids, ["hs_timestamp"])
                 for i in ids:
                     if i not in props:
                         continue  # association to a record that no longer exists
@@ -389,9 +411,7 @@ class HubSpotLiveConnector(Connector):
             changed = {}
             for f in fields:
                 old = (rec.get("properties") or {}).get(f) or ""
-                new = re.sub(re.escape(email), "[redacted]", old, flags=re.I) if email else old
-                if phone:
-                    new = new.replace(phone, "[redacted]")
+                new = redact_text(old, email or None, phone)   # whole address only; the phone however it is written
                 if new != old:
                     changed[f] = new
             if changed:
@@ -412,6 +432,56 @@ class HubSpotLiveConnector(Connector):
         r = self._request("DELETE", f"/crm/v3/objects/{PLURAL[kind]}/{rid}", allow_404=True)
         # 404 usually means the contact's own permanent delete, earlier in the same run, already took it: not a failure.
         return "archived_recoverable" if r is not None else "already_gone"  # stays in HubSpot's recycling bin for a while
+
+    def erase_many(self, items: list[tuple[str, str]], emails: list[str], phone: Optional[str]) -> dict:
+        """Deletes and redacts activities (calls, notes, tasks, emails, meetings) 100 at a time: batch archive, and batch
+        read + batch update for redactions. Contacts are left to erase() (they need the permanent GDPR delete).
+        Returns {pointer: result} for the items it handled."""
+        self._assert_sandbox_write()
+        out: dict[str, str] = {}
+        dels: dict[str, list[str]] = {}
+        reds: dict[str, list[str]] = {}
+        for ptr, action in items:
+            kind, rid = self._split(ptr)
+            if kind == "contact":
+                continue
+            if action == "redact":
+                if kind in TEXT_FIELDS:
+                    reds.setdefault(kind, []).append(rid)
+            elif action == "delete":
+                dels.setdefault(kind, []).append(rid)
+        for kind, ids in reds.items():
+            fields = TEXT_FIELDS[kind]
+            for i in range(0, len(ids), BATCH):
+                chunk = ids[i:i + BATCH]
+                recs = self._batch_read(PLURAL[kind], chunk, fields)
+                updates = []
+                for rid in chunk:
+                    if rid not in recs:
+                        out[f"hubspot:{kind}/{rid}"] = "not_found"
+                        continue
+                    changed = {}
+                    for f in fields:
+                        old = recs[rid].get(f) or ""
+                        new = old
+                        for em in emails:
+                            new = redact_text(new, em, None)
+                        new = redact_text(new, None, phone)
+                        if new != old:
+                            changed[f] = new
+                    if changed:
+                        updates.append({"id": rid, "properties": changed})
+                    out[f"hubspot:{kind}/{rid}"] = "redacted"
+                if updates:
+                    self._request("POST", f"/crm/v3/objects/{PLURAL[kind]}/batch/update", json={"inputs": updates})
+        for kind, ids in dels.items():
+            for i in range(0, len(ids), BATCH):
+                chunk = ids[i:i + BATCH]
+                self._request("POST", f"/crm/v3/objects/{PLURAL[kind]}/batch/archive",
+                              json={"inputs": [{"id": x} for x in chunk]})
+                for rid in chunk:   # stays in HubSpot's recycling bin for a while, like a single DELETE
+                    out[f"hubspot:{kind}/{rid}"] = "archived_recoverable"
+        return out
 
     @staticmethod
     def _split(pointer: str) -> tuple[str, str]:

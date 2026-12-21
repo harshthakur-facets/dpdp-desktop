@@ -181,11 +181,11 @@ def test_dummy_refuses_read_only_properties_and_lowercases_emails(api, hs):
     assert r.status_code == 200 and hs.objects["contacts"]["101"]["properties"]["hs_email_optout"] == "true"
 
 
-def _live_on_dummy(monkeypatch, token, optout=None):
+def _live_on_dummy(monkeypatch, token, optout=None, **dummy):
     from testbed.hubspot_dummy import runner
     from testbed.hubspot_dummy.server import DummyHubSpot
     from app.connectors.hubspot_live import HubSpotLiveConnector
-    hs = DummyHubSpot()
+    hs = DummyHubSpot(**dummy)
     srv = runner.start(hs)
     monkeypatch.setenv("HUBSPOT_BASE_URL", srv.url)
     monkeypatch.setenv("HUBSPOT_ACCESS_TOKEN", token)
@@ -232,5 +232,71 @@ def test_settle_waits_once_after_writes_and_deleted_children_are_already_gone(mo
         assert slept.count(3.0) == 1
         # the contact's own delete already archived its call: deleting it again is not a failure
         assert c.erase("hubspot:call/2001", "delete", "asha.rao@example.com", None) == "already_gone"
+    finally:
+        srv.stop()
+
+
+def test_a_longer_address_is_never_matched_or_damaged(monkeypatch):
+    """Found on the real test account: a note holding priya.nair@example.com.au matched priya.nair@example.com and was
+    turned into '[redacted].au'. An address only matches as a whole address, in search and in redaction."""
+    hs, srv, c, _ = _live_on_dummy(monkeypatch, "dummy-sandbox-full")
+    try:
+        mine = hs.add("notes", {"hs_note_body": "Ping priya.nair@example.com today.", "hs_timestamp": "2026-01-01"})
+        au = hs.add("notes", {"hs_note_body": "Partner: priya.nair@example.com.au (Sydney office)", "hs_timestamp": "2026-01-01"})
+        xp = hs.add("notes", {"hs_note_body": "Old alias xpriya.nair@example.com, do not use", "hs_timestamp": "2026-01-01"})
+        both = hs.add("notes", {"hs_note_body": "cc priya.nair@example.com and priya.nair@example.com.au", "hs_timestamp": "2026-01-01"})
+        found = {f.pointer for f in c.discover("priya.nair@example.com")}
+        assert f"hubspot:note/{mine}" in found and f"hubspot:note/{both}" in found
+        assert f"hubspot:note/{au}" not in found and f"hubspot:note/{xp}" not in found
+        assert c.erase(f"hubspot:note/{both}", "redact", "priya.nair@example.com", None) == "redacted"
+        assert hs.objects["notes"][both]["properties"]["hs_note_body"] == "cc [redacted] and priya.nair@example.com.au"
+        c.erase_many([(f"hubspot:note/{mine}", "redact")], ["priya.nair@example.com"], None)
+        assert hs.objects["notes"][mine]["properties"]["hs_note_body"] == "Ping [redacted] today."
+        assert "priya.nair@example.com.au" in hs.objects["notes"][au]["properties"]["hs_note_body"]
+    finally:
+        srv.stop()
+
+
+def test_an_unreadable_type_is_reported_not_silently_empty(monkeypatch, tmp_path):
+    """Found on the real test account: no scope for email activities made the whole search return nothing. Now the other
+    types are still searched, and the plan says loudly which part was not, and approval needs that acknowledged."""
+    monkeypatch.setattr("app.db.DB_PATH", str(tmp_path / "g.db"))
+    hs, srv, c, _ = _live_on_dummy(monkeypatch, "dummy-sandbox-full", unreadable=("emails",))
+    try:
+        from app import db, erasure
+        from app.discovery import run_discovery
+        conn = db.connect()
+        rid = db.create_request(conn, "asha.rao@example.com", None, "dashboard", "erasure", "t")
+        erasure.verify_identity(conn, rid, "t", "replied from the same address")
+        run_discovery(conn, rid, "t", [c])
+        ptrs = {r["pointer"] for r in conn.execute("SELECT pointer FROM manifest_items WHERE request_id = ?", (rid,))}
+        assert "hubspot:contact/101" in ptrs and "hubspot:call/2001" in ptrs and "hubspot:email/2101" not in ptrs
+        req = db.get_request(conn, rid)
+        assert "incomplete" in req["needs_attention"] and "emails" in req["needs_attention"]
+        g = erasure.guard_status(conn, rid)
+        assert any("could not be searched" in x and "emails" in x for x in g["gaps"])
+        ids = [r["id"] for r in conn.execute("SELECT id FROM manifest_items WHERE request_id = ? AND include_item = 1", (rid,))]
+        with pytest.raises(erasure.StepError, match="gaps"):
+            erasure.approve(conn, rid, "priya", "t", "asha.rao@example.com", include_ids=ids, confirm_count=len(ids))
+    finally:
+        srv.stop()
+
+
+def test_large_erasures_go_in_batches_of_100(monkeypatch):
+    hs, srv, c, _ = _live_on_dummy(monkeypatch, "dummy-sandbox-full")
+    try:
+        ids = [hs.add("notes", {"hs_note_body": f"note {n}", "hs_timestamp": "2026-01-01"}) for n in range(250)]
+        quoted = [hs.add("notes", {"hs_note_body": f"from zed@example.com #{n}", "hs_timestamp": "2026-01-01"}) for n in range(120)]
+        n0 = len(hs.log)
+        out = c.erase_many([(f"hubspot:note/{i}", "delete") for i in ids] + [(f"hubspot:note/{i}", "redact") for i in quoted]
+                           + [("hubspot:contact/101", "delete")], ["zed@example.com"], None)
+        calls = hs.log[n0:]
+        archives = [x for x in calls if x["path"].endswith("/batch/archive")]
+        updates = [x for x in calls if x["path"].endswith("/batch/update")]
+        assert len(archives) == 3 and len(updates) == 2 and len(calls) <= 10     # not 370 single calls
+        assert all(hs.objects["notes"][i]["archived"] for i in ids)
+        assert all("zed@" not in hs.objects["notes"][i]["properties"]["hs_note_body"] for i in quoted)
+        assert "hubspot:contact/101" not in out and not hs.objects["contacts"]["101"]["archived"]   # contacts: GDPR delete, one by one
+        assert set(out.values()) == {"archived_recoverable", "redacted"}
     finally:
         srv.stop()

@@ -86,6 +86,8 @@ def guard_status(conn, rid: int) -> dict:
         gaps.append("the search hit its cap, so more records may exist than are listed")
     if st.get("too_common"):
         gaps.append(f"{st['too_common']} identifier(s) were on too many different people to follow, so records reached only that way are missing")
+    if st.get("unsearched"):
+        gaps.append(f"part of a store could not be searched, so its records are not listed: {st['unsearched']}")
     if st.get("too_short"):
         gaps.append("a name or address given was too short to search safely")
     return {"weak_identity": weak, "gaps": gaps, "bulk_limit": BULK_LIMIT,
@@ -247,7 +249,22 @@ def erase(conn, rid: int, actor: str, connectors=None) -> dict:
     from app import ad_audiences
     ad_audiences.handle_sources(conn, rid, items, connectors)
 
-    # 2. Act, one record at a time, only on records a person ticked.
+    # 2. Act, only on records a person ticked. Stores that can act on many records in one call (HubSpot batch archive
+    #    and batch update) do their deletes and redactions first; everything else goes one record at a time.
+    batched: dict[str, str] = {}
+    groups: dict[str, list] = {}
+    for it in items:
+        c = connectors.get(it["store"])
+        if (it["include_item"] and it["pointer"] in fresh and it["action"] in ("delete", "redact") and c is not None
+                and c.can_erase and hasattr(c, "erase_many")):
+            groups.setdefault(it["store"], []).append((it["pointer"], it["action"]))
+    for store, lst in groups.items():
+        try:
+            batched.update(connectors[store].erase_many(lst, db.identifiers(req), req["phone"]))
+        except PermissionError:
+            pass   # the per-record path below records these as manual tasks
+        except Exception as e:   # fall back to one at a time; that path reports each failure
+            db.audit(conn, rid, actor, "batch_failed", {"store": store, "error": type(e).__name__})
     counts: dict[str, int] = {}
     failures = 0
     for it in items:
@@ -256,6 +273,8 @@ def erase(conn, rid: int, actor: str, connectors=None) -> dict:
             result = "skipped_by_reviewer"
         elif it["pointer"] not in fresh:
             result = "already_gone"
+        elif it["pointer"] in batched and it["action"] != "hold":
+            result = batched[it["pointer"]]
         elif c is None or not c.can_erase:
             result = "manual_task"  # a person must do this one by hand
         else:
