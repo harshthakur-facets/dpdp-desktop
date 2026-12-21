@@ -162,6 +162,49 @@ Held contacts are tagged with an email opt-out and two custom properties, `erasu
 Contacts are deleted with HubSpot's permanent GDPR delete. HubSpot leaves a deleted contact's calls and tasks behind, unlinked, so the connector archives those first. A call or task that also involves another contact is left alone. Archived records stay in HubSpot's recycling bin for up to 90 days.
 Not handled yet: a true seal for held records, and the recycling bin, which no search can see.
 
+## Getting a free HubSpot test account (sandbox)
+
+Researched 2026-12-21 from HubSpot's developer docs (account types, configurable test accounts, the legacy private app
+sunset changelog, account service keys). Nothing has been signed up for; do these steps yourself. HubSpot changes these
+screens often, so check each step against what you see.
+
+**Which kind.** A *developer test account* is free and is what this tool needs. A *standard sandbox* (a copy of your
+real account's setup) needs an Enterprise subscription, so it is not the route here. Test accounts cannot sync data with
+any other account, so nothing from Facets' real HubSpot can leak in or out.
+
+1. **Get a standard HubSpot account to create it from.** Any HubSpot account works, including a free one you sign up for
+   with your work email. Use a personal free account rather than Facets' production portal if you are not a super admin
+   there or would rather keep the test far from it. Separate "app developer accounts" are no longer needed (HubSpot moved
+   them into standard accounts in March 2026).
+2. **Create the test account.** In that account: *Development > Testing > Test accounts > Create developer test account*,
+   give it a name (for example "erasure-desk-sandbox"), Create. Or with the HubSpot CLI (8.3.0 or later):
+   `hs test-account create`. Up to 10 per account; every hub is on an Enterprise trial unless you customise it.
+3. **Keep it alive.** A test account expires after 90 days with no API calls. Running the desk against it counts; it can
+   also be renewed from the Test accounts page (*Actions > Renew*, within 30 days of expiry).
+4. **Note its account (hub) id.** The CLI prints it on creation; in the UI it is in the account menu. This is the value
+   for `ERASURE_DESK_HUBSPOT_SANDBOX_PORTAL_ID`. The desk double-checks it with `GET /account-info/v3/details` before any
+   write and refuses if the token belongs to a different account.
+5. **Get a token inside the test account.** Log into the test account, then *Development > Keys > Service keys > Create
+   service key* (needs super admin or "Developer tools access"; one changelog names the path *Settings > Integrations >
+   Service Keys*). Add the scopes in "Scopes to ask HubSpot for" below (start with only the three `.read` scopes), create,
+   then *Show* and copy the key. Creating new legacy private apps was switched off in autumn 2026 (28 Sept for new
+   accounts, 26 Oct for existing ones), so a service key is the way. HubSpot's docs do not say outright that service keys
+   work in test accounts: if the menu is missing there, that is the first thing to report back.
+6. **Put some invented contacts in it** (or import `testbed/hubspot_dummy/seed.py`'s people by hand): a contact, a call,
+   a note that mentions their address, and a second contact sharing their phone.
+7. **Point the desk at it**, read-only first:
+
+```bash
+export ERASURE_DESK_HUBSPOT=live HUBSPOT_ACCESS_TOKEN=<the service key>   # never commit it; *token* files are ignored
+uvicorn app.main:app --port 8000
+```
+
+   Then, once discovery looks right, allow writes to that account only:
+   `export ERASURE_DESK_HUBSPOT_SANDBOX_WRITES=1 ERASURE_DESK_HUBSPOT_SANDBOX_PORTAL_ID=<the test account id>`.
+
+Still unknown until tried: whether a test account can choose the EU data centre (Facets' production portal is on EU1;
+the docs do not say), and whether everything in "What a dummy cannot prove" below behaves as modelled.
+
 ## Dummy HubSpot (no account needed)
 
 `testbed/hubspot_dummy/` is a local web server that answers like HubSpot's CRM API. It is seeded with 47 invented people, 3 companies, a deal and about 800 activities.
