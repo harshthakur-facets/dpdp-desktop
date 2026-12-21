@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Request #{{ req.id }} report</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 900px; margin: 32px auto; color: #1f2328; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; margin-bottom: 20px; }
+  th, td { text-align: left; padding: 6px; border-bottom: 1px solid #ddd; vertical-align: top; }
+  code { font-size: 12px; } .muted { color: #666; font-size: 12px; }
+</style></head>
+<body>
+<h1>Data request #{{ req.id }}: record of action</h1>
+<p>Person: <b>{{ req.email }}</b> ({{ req.other_addresses }} other confirmed address(es)) · Type: {{ req.type }} · Came in by: {{ req.channel }}<br>
+   Received: {{ req.received }} · Respond by: {{ req.respond_by }} · Status: <b>{{ req.status }}</b> · Approved by: {{ req.approved_by or "nobody yet" }}
+   · <a href="/requests/{{ req.id }}/report.md">download as Markdown</a></p>
+{% if req.open_point and req.status != "closed" %}<p><b>Open point:</b> {{ req.open_point }}</p>{% endif %}
+<p>Found <b>{{ rep.found }}</b> records: {{ rep.counts.held }} held, {{ rep.counts.deleted }} deleted, {{ rep.counts.redacted }} redacted,
+   {{ rep.counts.manual }} for a person to do by hand, {{ rep.counts.not_ticked }} left alone by the reviewer, {{ rep.counts.planned }} not acted on yet{% if rep.counts.failed %}, <b>{{ rep.counts.failed }} failed</b>{% endif %}.
+   Hashed suppression entries added: {{ rep.suppression_entries }}.</p>
+{% macro rows(list, extra) %}
+<table><tr><th>Store</th><th>Record</th>{% for h in extra %}<th>{{ h[0] }}</th>{% endfor %}</tr>
+{% for r in list %}<tr><td>{{ r.store }}</td><td>{{ r.type }} <code>{{ r.pointer }}</code></td>{% for h in extra %}<td>{{ r[h[1]] if r[h[1]] is not none else "" }}</td>{% endfor %}</tr>{% endfor %}</table>
+{% endmacro %}
+{% if s.held %}<h3>Held (restricted, out of active use)</h3><p class="muted">Kept because the law says so. A timer deletes each one on its date; it can only be opened through the locked vault.</p>
+{{ rows(s.held, [("Class","class"),("Record date","record_date"),("Delete on","hold_until"),("Days left","days_left"),("Why kept","basis")]) }}{% endif %}
+{% if s.deleted %}<h3>Deleted</h3>{{ rows(s.deleted, [("Class","class"),("Deleted on","deleted_at")]) }}{% endif %}
+{% if s.redacted %}<h3>Redacted (the person was removed from a shared record; the record stays)</h3>{{ rows(s.redacted, [("Check by hand","note")]) }}{% endif %}
+{% if s.manual %}<h3>Left for a person to do by hand</h3><p class="muted">No automatic connector for these. Do it by hand in that system and record when.</p>{{ rows(s.manual, [("Plan","plan")]) }}{% endif %}
+{% if s.not_ticked %}<h3>Found but not touched (not ticked by the reviewer)</h3><p class="muted">Usually uncertain matches. Nothing was changed.</p>{{ rows(s.not_ticked, [("Matched on","matched_on"),("Confidence","confidence")]) }}{% endif %}
+{% if s.failed %}<h3>FAILED: needs attention</h3>{{ rows(s.failed, []) }}{% endif %}
+{% if s.planned %}<h3>Planned, not acted on yet</h3>{{ rows(s.planned, [("Plan","plan"),("Class","class"),("Would be held until","hold_until"),("Matched on","matched_on")]) }}{% endif %}
+{% if not rep.found %}<p>Nothing found in the connected stores.</p>{% endif %}
+<h3>Steps taken (audit log)</h3>
+<table><tr><th>When (UTC)</th><th>Who</th><th>Action</th><th>Detail</th></tr>
+{% for e in rep.audit %}<tr><td>{{ e.at }}</td><td>{{ e.actor }}</td><td>{{ e.action }}</td><td><code>{{ e.detail or "" }}</code></td></tr>{% endfor %}</table>
+<p class="muted">Backups are not edited; they expire on their normal schedule and any restore must replay erasures first. Technical record, not legal advice.</p>
+</body></html>

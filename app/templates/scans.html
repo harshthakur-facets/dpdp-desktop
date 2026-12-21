@@ -1,0 +1,86 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="card">
+  <h2>Repo scans (read-only)</h2>
+  {% if roots %}
+  <p>Scanning: {% for r in roots %}<code>{{ r }}</code> {% endfor %}</p>
+  {% else %}
+  <p class="error">None of the repo folders were found. Expected: {% for r in defaults %}<code>{{ r }}</code> {% endfor %}
+     Set ERASURE_DESK_REPOS="path1:path2" to point somewhere else.</p>
+  {% endif %}
+  <div class="row">
+    <form method="post" action="/scans/personal_data"><button class="btn">Run personal data scan</button></form>
+    <form method="post" action="/scans/vendors"><button class="btn">Run vendor finder</button></form>
+    <form method="post" action="/scans/retention"><button class="btn">Run retention check</button></form>
+    <form method="post" action="/scans/free_text"><button class="btn">Scan notes for personal data</button></form>
+  </div>
+  <p class="muted">Lines shown are masked: emails, numbers and long tokens are hidden.</p>
+</div>
+
+{% set pd = latest.get("personal_data") %}
+<div class="card" id="personal_data">
+  <h3>Personal data fields and stores</h3>
+  {% if pd %}
+  <p class="muted">Ran {{ pd.at }} · {{ pd.results.files_scanned }} files</p>
+  <table>
+    <tr><th>Kind</th><th>Files</th><th>Hits</th><th>Top files</th></tr>
+    {% for f in pd.results.fields %}
+    <tr><td>{{ f.kind }}</td><td>{{ f.files }}</td><td>{{ f.hits }}</td><td>{% for t in f.top_files %}<code>{{ t }}</code><br>{% endfor %}</td></tr>
+    {% endfor %}
+  </table>
+  <h4>Collections and buckets named in code</h4>
+  <table>
+    <tr><th>Kind</th><th>Name</th><th>Where</th></tr>
+    {% for s in pd.results.stores %}
+    <tr><td>{{ s.kind }}</td><td><b>{{ s.name }}</b></td><td>{% for w in s.where %}<code>{{ w }}</code><br>{% endfor %}</td></tr>
+    {% endfor %}
+  </table>
+  {% else %}<p class="muted">Not run yet.</p>{% endif %}
+</div>
+
+{% set vd = latest.get("vendors") %}
+<div class="card" id="vendors">
+  <h3>Third parties (draft sub-processor list)</h3>
+  {% if vd %}
+  <p class="muted">Ran {{ vd.at }}</p>
+  <table>
+    <tr><th>Vendor</th><th>Repos</th><th>Files</th><th>Key variable names</th><th>Example files</th></tr>
+    {% for v in vd.results.vendors %}
+    <tr><td><b>{{ v.vendor }}</b></td><td>{{ v.repos|join(", ") }}</td><td>{{ v.file_count }}</td>
+        <td>{% for k in v.key_vars %}<code>{{ k }}</code> {% endfor %}</td>
+        <td>{% for f in v.example_files %}<code>{{ f }}</code><br>{% endfor %}</td></tr>
+    {% endfor %}
+  </table>
+  {% else %}<p class="muted">Not run yet.</p>{% endif %}
+</div>
+
+{% set rt = latest.get("retention") %}
+<div class="card" id="retention">
+  <h3>Retention settings vs policy</h3>
+  {% if rt %}
+  <p class="muted">Ran {{ rt.at }} · {{ rt.results.total }} settings found. Heuristic: check each one by hand.</p>
+  <table>
+    <tr><th>Verdict</th><th>Days</th><th>Where</th><th>Line</th></tr>
+    {% for f in rt.results.findings %}
+    <tr><td>{{ f.verdict }}</td><td>{{ f.days if f.days is not none else "" }}</td><td><code>{{ f.where }}</code></td><td><code>{{ f.line }}</code></td></tr>
+    {% endfor %}
+  </table>
+  {% else %}<p class="muted">Not run yet.</p>{% endif %}
+</div>
+
+{% set ft = latest.get("free_text") %}
+<div class="card" id="free_text">
+  <h3>Personal data in free text (mock HubSpot notes and calls)</h3>
+  {% if ft %}
+  <p class="muted">Ran {{ ft.at }} · engine: {{ ft.results.engine }} · {{ ft.results.with_pii }} of {{ ft.results.records }} records contain personal data,
+     {{ ft.results.unlinked_with_pii }} not linked to any contact (the ones a contact-based search would miss).</p>
+  <table>
+    <tr><th>Where</th><th>Company</th><th>Linked to a contact</th><th>Found</th></tr>
+    {% for r in ft.results.rows %}{% if r.entities %}
+    <tr><td><code>{{ r.where }}</code></td><td>{{ r.company }}</td><td>{{ "yes" if r.linked_to_contact else "no" }}</td>
+        <td>{% for k, v in r.entities.items() %}{{ k }} × {{ v }}<br>{% endfor %}</td></tr>
+    {% endif %}{% endfor %}
+  </table>
+  {% else %}<p class="muted">Not run yet.</p>{% endif %}
+</div>
+{% endblock %}

@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="card">
+  <h2>Locked vault</h2>
+  <p class="muted">Records held for a legal period are sealed: normal screens and searches do not show them. To look at one, someone files a request
+     naming <b>who</b> asks, the <b>legal basis</b> (which authority or law, with a reference) and the <b>minimum fields</b> needed.
+     A different, higher-authority person approves or denies. An approved read is time-limited, shows only the allowed fields, and everything is logged.
+     The DPO who approves deletions cannot approve releases.</p>
+  {% if not has_approvers %}<p class="error">No vault approvers are set (ERASURE_DESK_VAULT_APPROVERS), so nothing can be released.</p>{% endif %}
+  {% if request.query_params.get("ok") %}<p>{{ request.query_params.get("ok") }}</p>{% endif %}
+  {% if request.query_params.get("error") %}<p class="error">{{ request.query_params.get("error") }}</p>{% endif %}
+</div>
+<div class="card">
+  <h3>Ask for access</h3>
+  {% if held %}
+  <form method="post" action="/vault/request" class="row" style="flex-wrap:wrap">
+    <select name="hold_id">{% for h in held %}<option value="{{ h.id }}">#{{ h.id }} {{ h.pointer }} ({{ h.retention_class }})</option>{% endfor %}</select>
+    <input name="requester" placeholder="your name" required style="width:130px">
+    <input name="legal_basis" placeholder="legal basis, e.g. court order ref 123/2027" required style="width:280px">
+    <input name="scope" placeholder="existence, or fields: email,company" required style="width:200px">
+    <input name="hours" type="number" value="24" min="1" max="{{ max_hours }}" style="width:70px" title="hours of access">
+    <button class="btn">Request</button>
+  </form>
+  {% else %}<p class="muted">Nothing is held, so there is nothing to ask for.</p>{% endif %}
+</div>
+<div class="card">
+  <h3>Requests</h3>
+  {% if reqs %}
+  <table>
+    <tr><th>#</th><th>Record</th><th>Who, why, what</th><th>Status</th><th>Next step</th></tr>
+    {% for v in reqs %}
+    <tr><td>{{ v.id }}</td><td><code>{{ v.pointer }}</code><br><span class="muted">erasure #{{ v.erasure_id }}</span></td>
+      <td>{{ v.requester }}<br><span class="muted">{{ v.legal_basis }}</span><br>wants: <code>{{ v.scope }}</code>, {{ v.requested_hours }}h</td>
+      <td><b>{{ v.status }}</b>{% if v.approver %}<br><span class="muted">by {{ v.approver }}</span>{% endif %}
+        {% if v.status == "approved" %}<br><span class="muted">until {{ v.expires_at }}; allowed: {{ v.granted_scope }}; reads: {{ v.reads }}</span>{% endif %}
+        {% if v.status == "denied" %}<br><span class="muted">{{ v.decision_note }}</span>{% endif %}</td>
+      <td>
+        {% if v.status == "requested" %}
+        <form method="post" action="/vault/{{ v.id }}/decide" class="row" style="flex-wrap:wrap">
+          <input name="approver" placeholder="approver name" required style="width:120px">
+          <input name="narrow_to" placeholder="narrow scope (optional)" style="width:150px">
+          <input name="note" placeholder="note / reason if denying" style="width:160px">
+          <button class="btn" name="decision" value="approve">Approve</button>
+          <button class="btn" name="decision" value="deny" style="background:#b42318">Deny</button>
+        </form>
+        {% elif v.status == "approved" %}
+        <form method="post" action="/vault/{{ v.id }}/read" class="row"><input name="reader" placeholder="requester name" required style="width:130px">
+          <button class="btn">Open record</button></form>
+        {% endif %}
+      </td></tr>
+    {% endfor %}
+  </table>
+  {% else %}<p class="muted">No requests yet.</p>{% endif %}
+</div>
+{% endblock %}

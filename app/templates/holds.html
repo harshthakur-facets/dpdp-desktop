@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="card">
+  <h2>Held records</h2>
+  <p class="muted">Records kept for a legal period. Each was locked down when its request was erased: the person's identity removed or replaced,
+     access restricted, and an end date set. When the end date passes, the timer deletes the record. Period starts from the record's own date.</p>
+  {% if request.query_params.get("ran") %}<p>Timer ran: {{ request.query_params.get("ran") }}</p>{% endif %}
+  {% if request.query_params.get("error") %}<p class="error">{{ request.query_params.get("error") }}</p>{% endif %}
+  {% if soon %}<p class="error"><b>{{ soon }} held record(s) will be deleted by the timer within 30 days.</b> If any is needed for a dispute or investigation, freeze or extend it now.</p>{% endif %}
+  <form method="post" action="/holds/run-due"><button class="btn">Run the timer now</button> <span class="muted">(the poller does this on its own when switched on)</span></form>
+</div>
+<div class="card">
+  {% if holds %}
+  <table>
+    <tr><th>Request</th><th>Record</th><th>Class and legal basis</th><th>Held on</th><th>Delete on</th><th>Status</th><th>Extend (legal hold)</th></tr>
+    {% for h in holds %}
+    <tr><td><a href="/requests/{{ h.request_id }}">#{{ h.request_id }}</a></td><td><code>{{ h.pointer }}</code></td>
+        <td><b>{{ h.retention_class }}</b><br><span class="muted">{{ h.basis }}</span></td><td>{{ h.held_at[:10] }}</td>
+        <td>{{ h.hold_until }}{% if h.status == "held" and h.hold_until <= today %} <b>(due)</b>{% endif %}</td>
+        <td>{{ h.status }}{% if h.deleted_at %} {{ h.deleted_at[:10] }}{% endif %}</td>
+        <td>{% if h.status == "held" %}<form method="post" action="/holds/{{ h.id }}/extend" class="row">
+          <input name="until" type="date" style="width:140px" required><input name="reason" placeholder="reason" style="width:130px" required>
+          <button class="btn">Extend</button></form>
+          {% if h.frozen_reason %}<b>FROZEN</b>: {{ h.frozen_reason }}{% else %}<form method="post" action="/holds/{{ h.id }}/freeze" class="row">
+          <input name="reason" placeholder="freeze: reason" style="width:150px" required><button class="btn">Freeze</button></form>{% endif %}{% endif %}</td></tr>
+    {% endfor %}
+  </table>
+  {% else %}<p class="muted">Nothing is being held yet.</p>{% endif %}
+</div>
+<div class="card">
+  <h3>Retention rules in use</h3>
+  <table><tr><th>Class</th><th>Minimum days</th><th>Basis</th></tr>
+  {% for k, v in policy.items() %}<tr><td>{{ k }}</td><td>{{ v[0] }}</td><td>{{ v[1] }}</td></tr>{% endfor %}</table>
+  <p class="muted">Technical summary, not legal advice: confirm every number with counsel and an accountant. Edit <code>app/retention_policy.py</code>.</p>
+</div>
+{% endblock %}

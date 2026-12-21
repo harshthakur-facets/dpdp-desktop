@@ -1,0 +1,219 @@
+"""SQLite storage: requests, what discovery found, suppression list and the audit log.
+
+One file (erasure_desk.db) next to the app. Open it with any SQLite viewer.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+from datetime import datetime, timedelta, timezone
+
+DB_PATH = os.environ.get("ERASURE_DESK_DB", "erasure_desk.db")
+RESPONSE_DAYS = 90  # deadline clock; confirm the exact period with counsel
+
+# Request lifecycle. Each step is recorded in the audit log.
+STATUSES = ["received", "verified", "discovered", "approved", "erased", "closed"]  # held records outlive "closed"
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    email TEXT NOT NULL,
+    phone TEXT,
+    channel TEXT NOT NULL,          -- 'dashboard', 'dpo_email', 'self_service'
+    request_type TEXT NOT NULL,     -- 'access', 'erasure' or 'unclear'
+    status TEXT NOT NULL,
+    received_at TEXT NOT NULL,
+    due_at TEXT NOT NULL,
+    subject TEXT,                   -- e.g. the DPO email subject line
+    needs_attention TEXT,           -- why a person must look at this request (NULL = nothing to do)
+    approved_hash TEXT,             -- fingerprint of the exact plan a person approved
+    approved_by TEXT
+);
+CREATE TABLE IF NOT EXISTS manifest_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    request_id INTEGER NOT NULL REFERENCES requests(id),
+    store TEXT, record_type TEXT, pointer TEXT, matched_on TEXT,
+    value_hash TEXT, retention_class TEXT, summary TEXT,
+    action TEXT,                    -- 'delete', 'redact' or 'hold'
+    result TEXT,                    -- 'deleted', 'redacted', 'held', 'skipped_by_reviewer', ...
+    confidence TEXT DEFAULT 'high',
+    record_date TEXT,
+    include_item INTEGER DEFAULT 1, -- reviewer's tick: 1 = act on this record
+    hold_until TEXT
+);
+-- Records kept for a legal period. A timer deletes them when hold_until passes.
+CREATE TABLE IF NOT EXISTS holds (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    request_id INTEGER NOT NULL,
+    store TEXT NOT NULL,
+    pointer TEXT NOT NULL,
+    retention_class TEXT NOT NULL,
+    basis TEXT NOT NULL,
+    held_at TEXT NOT NULL,
+    hold_until TEXT NOT NULL,
+    status TEXT NOT NULL,            -- 'held' or 'deleted'
+    deleted_at TEXT
+);
+-- Locked vault: held records stay sealed. Anyone who needs to look must ask, and a higher authority must approve.
+CREATE TABLE IF NOT EXISTS vault_requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    hold_id INTEGER NOT NULL,
+    requester TEXT NOT NULL,
+    legal_basis TEXT NOT NULL,       -- which authority or law asks, e.g. "court order 123/2027" or "Board notice"
+    scope TEXT NOT NULL,             -- 'existence' or a comma list of field names: the minimum needed
+    granted_scope TEXT,              -- what the approver actually allowed (never wider than scope)
+    status TEXT NOT NULL,            -- requested, approved, denied, expired
+    created_at TEXT NOT NULL,
+    approver TEXT,
+    decided_at TEXT,
+    decision_note TEXT,
+    expires_at TEXT,
+    reads INTEGER NOT NULL DEFAULT 0,
+    requested_hours INTEGER NOT NULL DEFAULT 24
+);
+-- Hashed identifiers of erased people, so they are not imported again. No readable data.
+CREATE TABLE IF NOT EXISTS suppression (
+    value_hash TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,             -- 'email' or 'phone'
+    request_id INTEGER,
+    added_at TEXT NOT NULL
+);
+-- Emails already handled, so the mailbox can be polled again and again safely.
+CREATE TABLE IF NOT EXISTS inbox_seen (
+    message_id TEXT PRIMARY KEY,
+    request_id INTEGER,
+    at TEXT NOT NULL,
+    outcome TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS scan_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,             -- 'personal_data', 'vendors', 'retention'
+    roots TEXT NOT NULL,
+    at TEXT NOT NULL,
+    results TEXT NOT NULL           -- JSON
+);
+-- Append-only: the app only ever INSERTs here. Triggers block edits and deletes.
+CREATE TABLE IF NOT EXISTS audit_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    request_id INTEGER,
+    at TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    action TEXT NOT NULL,
+    detail TEXT
+);
+CREATE TRIGGER IF NOT EXISTS audit_no_update BEFORE UPDATE ON audit_events
+BEGIN SELECT RAISE(ABORT, 'audit log is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS audit_no_delete BEFORE DELETE ON audit_events
+BEGIN SELECT RAISE(ABORT, 'audit log is append-only'); END;
+"""
+
+# Columns added after the first version, so older database files keep working.
+_ADDED_COLUMNS = {
+    "requests": {"subject": "TEXT", "needs_attention": "TEXT", "approved_hash": "TEXT", "approved_by": "TEXT",
+                 "aliases": "TEXT", "seeds": "TEXT"},
+    "manifest_items": {"action": "TEXT", "result": "TEXT", "confidence": "TEXT DEFAULT 'high'", "record_date": "TEXT",
+                       "include_item": "INTEGER DEFAULT 1", "hold_until": "TEXT", "hops": "TEXT", "score": "REAL", "note": "TEXT"},
+    "holds": {"frozen_reason": "TEXT"},
+}
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def connect() -> sqlite3.Connection:
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    conn.executescript(SCHEMA)
+    for table, cols in _ADDED_COLUMNS.items():
+        have = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+        for col, typ in cols.items():
+            if col not in have:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
+    return conn
+
+
+def audit(conn, request_id, actor, action, detail=None):
+    conn.execute(
+        "INSERT INTO audit_events (request_id, at, actor, action, detail) VALUES (?,?,?,?,?)",
+        (request_id, now(), actor, action, json.dumps(detail) if detail else None),
+    )
+
+
+def set_status(conn, request_id, status):
+    conn.execute("UPDATE requests SET status = ? WHERE id = ?", (status, request_id))
+
+
+def flag(conn, request_id, reason: str):
+    """Marks a request as needing a person. The queue shows on the home page."""
+    conn.execute("UPDATE requests SET needs_attention = ? WHERE id = ?", (reason, request_id))
+    audit(conn, request_id, "automation", "needs_attention", {"reason": reason})
+
+
+def get_request(conn, request_id):
+    return conn.execute("SELECT * FROM requests WHERE id = ?", (request_id,)).fetchone()
+
+
+def identifiers(req) -> list[str]:
+    """The requester's email plus any other addresses a person confirmed belong to the same individual."""
+    extra = [a.strip().lower() for a in (req["aliases"] or "").split(",") if a.strip()]
+    return [req["email"].strip().lower()] + [a for a in extra if a != req["email"].strip().lower()]
+
+
+def add_alias(conn, rid: int, alias: str, proof: str, actor: str) -> None:
+    """A person confirms another address belongs to the requester, and says how control of it was shown."""
+    req = get_request(conn, rid)
+    alias = (alias or "").strip().lower()
+    if req is None or req["status"] not in ("received", "verified", "discovered"):
+        raise ValueError("addresses can only be added before the deletion is approved")
+    if "@" not in alias or " " in alias or alias.count("@") != 1:
+        raise ValueError("that is not an email address")
+    if len((proof or "").strip()) < 10:
+        raise ValueError("say how the person showed they control that address (for example: replied from it)")
+    if alias in identifiers(req):
+        raise ValueError("that address is already on the request")
+    aliases = [a for a in (req["aliases"] or "").split(",") if a] + [alias]
+    conn.execute("UPDATE requests SET aliases = ? WHERE id = ?", (",".join(aliases), rid))
+    audit(conn, rid, actor, "alias_added", {"alias_hash": __import__("hashlib").sha256(alias.encode()).hexdigest()[:12],
+                                           "proof": proof.strip()[:200]})
+    conn.commit()
+
+
+def create_request(conn, email, phone, channel, request_type, actor, subject=None) -> int:
+    received = datetime.now(timezone.utc)
+    cur = conn.execute(
+        "INSERT INTO requests (email, phone, channel, request_type, status, received_at, due_at, subject) "
+        "VALUES (?,?,?,?,?,?,?,?)",
+        (email.strip().lower(), (phone or "").strip() or None, channel, request_type, "received",
+         received.isoformat(timespec="seconds"),
+         (received + timedelta(days=RESPONSE_DAYS)).isoformat(timespec="seconds"), subject),
+    )
+    rid = cur.lastrowid
+    audit(conn, rid, actor, "request_received", {"channel": channel, "type": request_type})
+    conn.commit()
+    return rid
+
+
+def days_left(due_at: str) -> int:
+    due = datetime.fromisoformat(due_at)
+    return (due - datetime.now(timezone.utc)).days
+
+
+def seeds(req) -> dict:
+    """Extra things the person gave us besides the email: names and addresses (searched as weak identifiers)."""
+    import json
+    try:
+        s = json.loads(req["seeds"]) if req["seeds"] else {}
+    except (KeyError, IndexError, ValueError):
+        s = {}
+    return {"names": list(s.get("names", [])), "addresses": list(s.get("addresses", []))}
+
+
+def set_seeds(conn, rid: int, names=(), addresses=(), actor: str = "system") -> None:
+    import json
+    names, addresses = [n.strip() for n in names if n.strip()], [a.strip() for a in addresses if a.strip()]
+    conn.execute("UPDATE requests SET seeds = ? WHERE id = ?", (json.dumps({"names": names, "addresses": addresses}), rid))
+    audit(conn, rid, actor, "seeds_set", {"names": len(names), "addresses": len(addresses)})
+    conn.commit()

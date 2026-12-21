@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="card">
+  <h2>Vault record (request #{{ vid }})</h2>
+  <p class="muted">This read was logged. Access ends {{ result.expires_at }}. Do not copy more than the legal basis needs.</p>
+  <p>The record is held: <b>{{ "yes" if result.exists else "no" }}</b></p>
+  {% if result.fields is defined %}
+  <table>{% for k, val in result.fields.items() %}<tr><th>{{ k }}</th><td>{{ val }}</td></tr>{% else %}<tr><td class="muted">No field matched the allowed scope.</td></tr>{% endfor %}</table>
+  {% endif %}
+  <p><a href="/vault">Back to the vault</a></p>
+</div>
+{% endblock %}

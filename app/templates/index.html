@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="card">
+  <div class="row">
+    <form method="post" action="/mailbox/poll"><button class="btn" type="submit">Check DPO mailbox now</button></form>
+    <span class="muted">Reading: {{ source }}</span>
+  </div>
+  {% if polled %}<p>Last check: {{ polled }}</p>{% endif %}
+</div>
+{% if attention %}
+<div class="card" style="border-color:#d4a72c">
+  <h2>Needs a person ({{ attention|length }})</h2>
+  <table>
+    {% for r in attention %}<tr><td><a href="/requests/{{ r.id }}">#{{ r.id }}</a></td><td>{{ r.email }}</td><td>{{ r.needs_attention }}</td></tr>{% endfor %}
+  </table>
+</div>
+{% endif %}
+<div class="card">
+  <h2>Requests</h2>
+  {% if requests %}
+  <table>
+    <tr><th>#</th><th>Email</th><th>Type</th><th>Channel</th><th>Status</th><th>Found</th><th>Days left</th><th></th></tr>
+    {% for r in requests %}
+    <tr>
+      <td><a href="/requests/{{ r.id }}">{{ r.id }}</a></td>
+      <td>{{ r.email }}</td><td>{{ r.request_type }}</td><td>{{ r.channel }}</td>
+      <td>{{ r.status }}</td><td>{{ r.found }}</td>
+      <td>{{ "done" if r.status == "closed" else days_left(r.due_at) }}</td>
+      <td>{{ "needs a person" if r.needs_attention and r.status != "closed" else "" }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% else %}
+  <p class="muted">No requests yet. <a href="/requests/new">Create one</a> or <a href="/intake/email">paste a DPO email</a>.</p>
+  {% endif %}
+</div>
+<div class="card">
+  <h3>Connected stores</h3>
+  <ul>{% for c in connectors %}<li>{{ c.name }} (mock{{ ", can erase in mock" if c.can_erase else "" }})</li>{% endfor %}</ul>
+  <p class="muted">Suppression list: {{ suppressed }} hashed entries.</p>
+  <form method="post" action="/demo/reset"><button class="btn" type="submit">Reset mock HubSpot data</button></form>
+</div>
+{% endblock %}

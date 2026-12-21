@@ -1,0 +1,102 @@
+{% extends "base.html" %}
+{% block content %}
+{% if error %}<p class="error">{{ error }}</p>{% endif %}
+{% if req.needs_attention and req.status != "closed" %}
+<div class="card" style="border-color:#d4a72c">
+  <b>Needs a person:</b> {{ req.needs_attention }}
+  <form method="post" action="/requests/{{ req.id }}/resolve" class="row" style="margin-top:8px">
+    <input name="note" placeholder="What you did (optional)"><button class="btn">Mark as handled</button>
+  </form>
+</div>
+{% endif %}
+<div class="card">
+  <h2>Request #{{ req.id }}: {{ req.email }}</h2>
+  <p>Type: <b>{{ req.request_type }}</b> · Channel: {{ req.channel }} · Status: <b>{{ req.status }}</b>
+     {% if req.subject %}<br>Subject: {{ req.subject }}{% endif %}<br>
+     <span class="muted">Received {{ req.received_at }} · Respond by {{ req.due_at[:10] }}
+     {% if req.status != "closed" %}({{ days_left(req.due_at) }} days left){% endif %}</span></p>
+
+  {% if req.request_type == "unclear" %}
+  <form method="post" action="/requests/{{ req.id }}/type" class="row">
+    <span>The email doesn't say clearly. Set type:</span>
+    <button class="btn" name="request_type" value="access">Access</button>
+    <button class="btn" name="request_type" value="erasure">Erasure</button>
+  </form>
+  {% elif req.status == "received" %}
+  <form method="post" action="/requests/{{ req.id }}/verify" class="row">
+    <label style="margin:0">Step 1. How was identity checked?</label>
+    <input name="method" placeholder="Replied from the same address / OTP sent">
+    <button class="btn">Mark verified</button>
+  </form>
+  {% elif req.status in ("verified", "discovered") %}
+  <form method="post" action="/requests/{{ req.id }}/discover" class="row">
+    <span>Step 2.</span><button class="btn">{{ "Search again" if req.status == "discovered" else "Search all stores" }}</button>
+  </form>
+  {% endif %}
+
+  {% if req.status == "approved" %}
+  <form method="post" action="/requests/{{ req.id }}/erase" class="row">
+    <span>Step 4. Approved by <b>{{ req.approved_by }}</b> (plan {{ req.approved_hash }}). Erase now: searches again first and stops if anything changed.</span><button class="btn">Erase (mock)</button>
+  </form>
+  {% endif %}
+  {% if req.status == "erased" or (req.status == "discovered" and req.request_type == "access") %}
+  <form method="post" action="/requests/{{ req.id }}/close" class="row" style="margin-top:12px">
+    <span>Last step.</span><button class="btn">Close request</button>
+  </form>
+  {% endif %}
+</div>
+{% macro plan_text(i) -%}
+  {%- if i.action == "hold" -%}HOLD until <b>{{ i.hold_until }}</b> ({{ i.retention_class }}): locked down, then deleted by the timer
+  {%- elif i.action == "redact" -%}Remove the person from this shared record (record stays)
+  {%- else -%}DELETE{%- endif -%}
+{%- endmacro %}
+<div class="card">
+  <h3>What we found ({{ items|length }})</h3>
+  {% if items %}
+  {% set reviewing = req.status == "discovered" and req.request_type == "erasure" %}
+  {% if reviewing %}<form method="post" action="/requests/{{ req.id }}/approve">{% endif %}
+  <table>
+    <tr>{% if reviewing %}<th>Act?</th>{% endif %}<th>Store</th><th>Record</th><th>Where</th><th>Matched on</th><th>What will happen</th><th>Result</th></tr>
+    {% for i in items %}
+    <tr>{% if reviewing %}<td><input type="checkbox" name="include" value="{{ i.id }}" style="width:auto" {{ "checked" if i.include_item else "" }}></td>{% endif %}
+        <td>{{ i.store }}</td><td>{{ i.record_type }}<br><span class="muted">{{ i.summary }}</span></td><td><code>{{ i.pointer }}</code></td>
+        <td>{{ i.matched_on }}{% if i.confidence == "low" %}<br><b>⚠ possible match: could be someone else. Not ticked.</b>{% endif %}
+          {% if i.score is not none %}<br><span class="muted">confidence {{ "%.2f"|format(i.score) }}</span>{% endif %}
+          {% if i.chain %}<details><summary>why is this here?</summary><ol style="margin:4px 0 0 16px; padding:0">
+            {% for h in i.chain %}<li>{{ h.text }} <span class="muted">({{ h.via }}, {{ "%.2f"|format(h.score) }})</span></li>{% endfor %}</ol></details>{% endif %}</td>
+        <td>{{ plan_text(i) }}</td>
+        <td>{{ "not touched (not ticked)" if not i.include_item and i.result == "skipped_by_reviewer" else (i.result or "") }}</td></tr>
+    {% endfor %}
+  </table>
+  {% if reviewing %}
+  <div style="border-top:1px solid #d0d7de; margin-top:12px; padding-top:8px">
+    <p><b>Step 3. Final approval. This cannot be undone.</b> Only ticked records will be touched. Records outside this list are never touched.</p>
+    {% if guard.weak_identity %}<p class="error"><b>Identity is not proven by the sender's address.</b> Nothing matched the address the request came from. Confirm who is asking before ticking anything.</p>{% endif %}
+    {% if guard.gaps %}<div class="error"><b>The search has gaps:</b><ul>{% for g in guard.gaps %}<li>{{ g }}</li>{% endfor %}</ul>
+      <label><input type="checkbox" name="ack_gaps" value="1" style="width:auto"> I understand some records may not be listed and I will check by hand</label></div>{% endif %}
+    <p class="muted">{{ guard.notice }}</p>
+    <label>How you confirmed it is the same person (needed when the match is uncertain or you tick an uncertain record)</label>
+    <input name="reason" placeholder="e.g. called the number on file, checked ID" autocomplete="off">
+    <label>Second approver (only if you tick more than {{ guard.bulk_limit }} records)</label><input name="second_approver" placeholder="a different person" autocomplete="off">
+    <label>Your name (the approver, not {{ operator }})</label><input name="approver" placeholder="your name">
+    <label>Type the person's email: {{ req.email }}</label><input name="typed_email" autocomplete="off">
+    <label>Type how many records you ticked</label><input name="confirm_count" inputmode="numeric" autocomplete="off">
+    <p><button class="btn" style="background:#cf222e" type="submit">Approve erasure</button></p>
+  </div>
+  </form>
+  {% endif %}
+  {% elif req.status in ("received", "verified") %}
+  <p class="muted">Not searched yet.</p>
+  {% else %}
+  <p class="muted">Nothing found in the connected stores.</p>
+  {% endif %}
+</div>
+<p><a href="/requests/{{ req.id }}/report">Open report (print or save as PDF)</a></p>
+<div class="card">
+  <h3>Audit log</h3>
+  <table>
+    <tr><th>When (UTC)</th><th>Who</th><th>Action</th><th>Detail</th></tr>
+    {% for e in events %}<tr><td>{{ e.at }}</td><td>{{ e.actor }}</td><td>{{ e.action }}</td><td><code>{{ e.detail or "" }}</code></td></tr>{% endfor %}
+  </table>
+</div>
+{% endblock %}

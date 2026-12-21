@@ -1,0 +1,394 @@
+"""Erasure Desk: web dashboard.
+
+Run:  uvicorn app.main:app --reload   then open http://127.0.0.1:8000
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from typing import Optional
+
+from fastapi import FastAPI, Form, HTTPException, Request
+from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.templating import Jinja2Templates
+
+import threading
+import time
+from contextlib import asynccontextmanager
+
+from app import assist, automation, data_map, db, erasure, holds, mailbox, vault
+from app import report as report_mod
+from app.discovery import run_discovery
+from app import retention_policy
+from app.connectors import ALL_CONNECTORS
+from app.discovery import run_discovery
+from app.intake import parse_dpo_email
+from app.scanners import free_text, personal_data, retention, vendors
+
+
+templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
+templates.env.globals["days_left"] = db.days_left
+
+# Automatic mailbox polling: set ERASURE_DESK_POLL_SECONDS=60 to check the DPO mailbox every minute.
+def _poll_loop(seconds: int):
+    while True:
+        try:
+            mailbox.poll_once()
+            with db.connect() as conn:
+                holds.run_due(conn)
+                vault.expire_due(conn)
+        except Exception:
+            pass
+        time.sleep(seconds)
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    seconds = int(os.environ.get("ERASURE_DESK_POLL_SECONDS", "0") or 0)
+    if seconds > 0:
+        threading.Thread(target=_poll_loop, args=(seconds,), daemon=True).start()
+    yield
+
+
+app = FastAPI(title="Erasure Desk", lifespan=lifespan)
+
+# Who is using the dashboard. Replaced by real sign-in later.
+OPERATOR = os.environ.get("ERASURE_DESK_OPERATOR", "operator")
+
+# Local repo copies the scanners read. Override with ERASURE_DESK_REPOS="path1:path2".
+DEFAULT_REPOS = [
+    "~/Desktop/dpdp-audit-saas-cp",
+    "~/Desktop/agent-factory-audit-1797421027/repo",
+    "~/Desktop/outrider-review-1797421303/outrider",
+]
+SCANNERS = {"personal_data": personal_data.scan, "vendors": vendors.scan, "retention": retention.scan,
+            "free_text": free_text.scan}
+
+
+def repo_roots() -> list[str]:
+    env = os.environ.get("ERASURE_DESK_REPOS")
+    paths = env.split(":") if env else DEFAULT_REPOS
+    return [str(Path(p).expanduser()) for p in paths if Path(p).expanduser().is_dir()]
+
+
+def back(rid: int, error: Optional[str] = None):
+    url = f"/requests/{rid}" + (f"?error={error}" if error else "")
+    return RedirectResponse(url, status_code=303)
+
+
+# ---------- requests ----------
+
+@app.get("/", response_class=HTMLResponse)
+def index(request: Request):
+    with db.connect() as conn:
+        rows = conn.execute(
+            "SELECT r.*, (SELECT COUNT(*) FROM manifest_items m WHERE m.request_id = r.id) AS found "
+            "FROM requests r ORDER BY r.id DESC"
+        ).fetchall()
+        suppressed = conn.execute("SELECT COUNT(*) FROM suppression").fetchone()[0]
+    return templates.TemplateResponse(request, "index.html", {
+        "requests": rows, "connectors": ALL_CONNECTORS, "suppressed": suppressed,
+        "attention": [r for r in rows if r["needs_attention"] and r["status"] != "closed"],
+        "source": mailbox.get_source().label, "polled": request.query_params.get("polled")})
+
+
+@app.get("/requests/new", response_class=HTMLResponse)
+def new_request_form(request: Request):
+    return templates.TemplateResponse(request, "new.html", {})
+
+
+@app.post("/requests")
+def create_request(email: str = Form(...), phone: str = Form(""), request_type: str = Form("access"),
+                   channel: str = Form("dashboard")):
+    if "@" not in email:
+        raise HTTPException(400, "A valid email is required")
+    with db.connect() as conn:
+        rid = db.create_request(conn, email, phone, channel, request_type, OPERATOR)
+    return back(rid)
+
+
+@app.post("/mailbox/poll")
+def mailbox_poll():
+    counts = mailbox.poll_once()
+    summary = ", ".join(f"{k} {v}" for k, v in counts.items()) or "no new emails"
+    return RedirectResponse(f"/?polled={summary}", status_code=303)
+
+
+@app.post("/requests/{rid}/resolve")
+def resolve(rid: int, note: str = Form("")):
+    with db.connect() as conn:
+        automation.resolve(conn, rid, OPERATOR, note)
+    return back(rid)
+
+
+@app.get("/requests/{rid}/report", response_class=HTMLResponse)
+def report(request: Request, rid: int):
+    """Plain record of one request: what was found, deleted, held until when, redacted, and left for a person."""
+    with db.connect() as conn:
+        if db.get_request(conn, rid) is None:
+            raise HTTPException(404)
+        rep = report_mod.build(conn, rid)
+    return templates.TemplateResponse(request, "report.html", {"rep": rep, "req": rep["request"], "s": rep["sections"]})
+
+
+@app.get("/requests/{rid}/report.md")
+def report_md(rid: int):
+    from fastapi.responses import PlainTextResponse
+    with db.connect() as conn:
+        if db.get_request(conn, rid) is None:
+            raise HTTPException(404)
+        text = report_mod.to_markdown(report_mod.build(conn, rid))
+    return PlainTextResponse(text, headers={"Content-Disposition": f'attachment; filename="request-{rid}-report.md"'})
+
+
+@app.post("/requests/{rid}/aliases")
+def add_alias(rid: int, alias: str = Form(...), proof: str = Form("")):
+    """A person confirms another address is the same individual, then the search runs again with it."""
+    with db.connect() as conn:
+        try:
+            db.add_alias(conn, rid, alias, proof, OPERATOR)
+            run_discovery(conn, rid, OPERATOR)
+        except ValueError as e:
+            return RedirectResponse(f"/requests/{rid}?error={e}", status_code=303)
+    return RedirectResponse(f"/requests/{rid}", status_code=303)
+
+
+@app.get("/intake/email", response_class=HTMLResponse)
+def intake_form(request: Request):
+    return templates.TemplateResponse(request, "intake.html", {})
+
+
+@app.post("/intake/email")
+def intake_email(raw: str = Form(...)):
+    parsed = parse_dpo_email(raw)
+    if "@" not in parsed["email"]:
+        raise HTTPException(400, "Could not find the sender's email address in the pasted text")
+    with db.connect() as conn:
+        rid = db.create_request(conn, parsed["email"], parsed["phone"], "dpo_email",
+                                parsed["request_type"], OPERATOR, subject=parsed["subject"])
+        suggestion = assist.classify_email(raw)  # None unless Claude assist is switched on
+        if suggestion:
+            db.audit(conn, rid, "claude-assist", "type_suggested", suggestion)
+            if parsed["request_type"] == "unclear" and suggestion["request_type"] in ("erasure", "access"):
+                conn.execute("UPDATE requests SET request_type = ? WHERE id = ?", (suggestion["request_type"], rid))
+                db.audit(conn, rid, "claude-assist", "type_set", {"type": suggestion["request_type"]})
+        conn.commit()
+    return back(rid)
+
+
+def _chain(row) -> list:
+    """The hops that led to a record, as plain lines: [{'text': ..., 'score': ...}]."""
+    try:
+        return json.loads(row["hops"]) if row["hops"] else []
+    except ValueError:
+        return []
+
+
+@app.get("/requests/{rid}", response_class=HTMLResponse)
+def request_detail(request: Request, rid: int, error: Optional[str] = None):
+    with db.connect() as conn:
+        req = db.get_request(conn, rid)
+        if req is None:
+            raise HTTPException(404)
+        items = conn.execute("SELECT * FROM manifest_items WHERE request_id = ? ORDER BY store, record_type", (rid,)).fetchall()
+        events = conn.execute("SELECT * FROM audit_events WHERE request_id = ? ORDER BY id", (rid,)).fetchall()
+        guard = erasure.guard_status(conn, rid)
+    items = [{**dict(r), "chain": _chain(r)} for r in items]
+    return templates.TemplateResponse(request, "request.html", {
+        "req": req, "items": items, "events": events, "error": error, "operator": OPERATOR, "guard": guard})
+
+
+@app.post("/requests/{rid}/type")
+def set_type(rid: int, request_type: str = Form(...)):
+    if request_type not in ("access", "erasure"):
+        raise HTTPException(400)
+    with db.connect() as conn:
+        conn.execute("UPDATE requests SET request_type = ? WHERE id = ?", (request_type, rid))
+        db.audit(conn, rid, OPERATOR, "type_set", {"type": request_type})
+        conn.commit()
+    return back(rid)
+
+
+def _step(rid, fn, *args):
+    with db.connect() as conn:
+        try:
+            fn(conn, rid, *args)
+        except erasure.StepError as e:
+            return back(rid, str(e))
+    return back(rid)
+
+
+@app.post("/requests/{rid}/verify")
+def verify(rid: int, method: str = Form("")):
+    return _step(rid, erasure.verify_identity, OPERATOR, method)
+
+
+@app.post("/requests/{rid}/discover")
+def discover(rid: int):
+    with db.connect() as conn:
+        req = db.get_request(conn, rid)
+        if req is None:
+            raise HTTPException(404)
+        if req["status"] == "received":
+            return back(rid, "verify the person's identity before searching for their data")
+        run_discovery(conn, rid, OPERATOR)
+    return back(rid)
+
+
+@app.post("/requests/{rid}/approve")
+async def approve(request: Request, rid: int):
+    form = await request.form()
+    try:
+        include = [int(x) for x in form.getlist("include")]
+        count = int(form.get("confirm_count", ""))
+    except ValueError:
+        return back(rid, "tick the records to act on and type how many you ticked")
+    with db.connect() as conn:
+        try:
+            erasure.approve(conn, rid, str(form.get("approver", "")), OPERATOR, str(form.get("typed_email", "")),
+                            include, count, reason=str(form.get("reason", "")), ack_gaps=bool(form.get("ack_gaps")),
+                            second_approver=str(form.get("second_approver", "")))
+        except erasure.StepError as e:
+            return back(rid, str(e))
+    return back(rid)
+
+
+@app.post("/requests/{rid}/erase")
+def erase(rid: int):
+    return _step(rid, erasure.erase, OPERATOR)
+
+
+@app.post("/requests/{rid}/close")
+def close(rid: int):
+    return _step(rid, erasure.close, OPERATOR)
+
+
+@app.get("/holds", response_class=HTMLResponse)
+def holds_page(request: Request):
+    with db.connect() as conn:
+        rows = conn.execute("SELECT * FROM holds ORDER BY status, hold_until").fetchall()
+    with db.connect() as conn2:
+        soon = len(holds.due_soon(conn2))
+    return templates.TemplateResponse(request, "holds.html", {"soon": soon, "holds": rows, "today": db.now()[:10],
+                                                              "policy": retention_policy.POLICY})
+
+
+@app.post("/holds/{hold_id}/freeze")
+def holds_freeze(hold_id: int, reason: str = Form("")):
+    with db.connect() as conn:
+        try:
+            holds.freeze(conn, hold_id, reason, OPERATOR)
+        except ValueError as e:
+            return RedirectResponse(f"/holds?error={e}", status_code=303)
+    return RedirectResponse("/holds?ran=frozen", status_code=303)
+
+
+@app.post("/holds/run-due")
+def holds_run_due():
+    with db.connect() as conn:
+        counts = holds.run_due(conn)
+    return RedirectResponse(f"/holds?ran=deleted {counts['deleted']}, manual {counts['manual']}", status_code=303)
+
+
+@app.post("/holds/{hid}/extend")
+def holds_extend(hid: int, until: str = Form(...), reason: str = Form("")):
+    with db.connect() as conn:
+        try:
+            holds.extend(conn, hid, until, reason, OPERATOR)
+        except ValueError as e:
+            return RedirectResponse(f"/holds?error={e}", status_code=303)
+    return RedirectResponse("/holds", status_code=303)
+
+
+@app.post("/demo/reset")
+def demo_reset():
+    for c in ALL_CONNECTORS:
+        if hasattr(c, "reset"):
+            c.reset()
+    return RedirectResponse("/", status_code=303)
+
+
+# ---------- data map ----------
+
+@app.get("/data-map", response_class=HTMLResponse)
+def data_map_page(request: Request):
+    live = {c.name for c in ALL_CONNECTORS}
+    totals = {l: sum(st["counts"][l] for st in data_map.STORES) for l in "viu"}
+    return templates.TemplateResponse(request, "data_map.html", {
+        "stores": data_map.STORES, "decisions": data_map.DECISIONS, "live": live, "groups": data_map.GROUPS,
+        "fields": data_map.FIELDS, "totals": totals})
+
+
+# ---------- scanners ----------
+
+@app.get("/scans", response_class=HTMLResponse)
+def scans(request: Request):
+    with db.connect() as conn:
+        latest = {}
+        for kind in SCANNERS:
+            row = conn.execute("SELECT * FROM scan_runs WHERE kind = ? ORDER BY id DESC LIMIT 1", (kind,)).fetchone()
+            if row:
+                latest[kind] = {"at": row["at"], "roots": json.loads(row["roots"]), "results": json.loads(row["results"])}
+    return templates.TemplateResponse(request, "scans.html", {"latest": latest, "roots": repo_roots(),
+                                                              "defaults": DEFAULT_REPOS})
+
+
+@app.post("/scans/{kind}")
+def run_scan(kind: str):
+    if kind not in SCANNERS:
+        raise HTTPException(404)
+    roots = repo_roots()
+    results = SCANNERS[kind](roots)
+    with db.connect() as conn:
+        conn.execute("INSERT INTO scan_runs (kind, roots, at, results) VALUES (?,?,?,?)",
+                     (kind, json.dumps(roots), db.now(), json.dumps(results)))
+        db.audit(conn, None, OPERATOR, "scan_ran", {"kind": kind, "repos": len(roots)})
+        conn.commit()
+    return RedirectResponse(f"/scans#{kind}", status_code=303)
+
+
+# --- Locked vault: held records are sealed; release needs a request and a higher authority ---------------------------
+@app.get("/vault", response_class=HTMLResponse)
+def vault_page(request: Request):
+    with db.connect() as conn:
+        vault.expire_due(conn)
+        reqs = conn.execute("SELECT v.*, h.pointer, h.retention_class, h.request_id AS erasure_id FROM vault_requests v "
+                            "JOIN holds h ON h.id = v.hold_id ORDER BY v.id DESC").fetchall()
+        held = conn.execute("SELECT id, pointer, retention_class, hold_until FROM holds WHERE status = 'held' ORDER BY id").fetchall()
+    return templates.TemplateResponse(request, "vault.html", {"reqs": reqs, "held": held, "max_hours": vault.MAX_HOURS,
+        "has_approvers": bool(vault._roles("ERASURE_DESK_VAULT_APPROVERS"))})
+
+
+@app.post("/vault/request")
+def vault_request(hold_id: int = Form(...), requester: str = Form(...), legal_basis: str = Form(...),
+                  scope: str = Form(...), hours: int = Form(24)):
+    with db.connect() as conn:
+        try:
+            vault.request_access(conn, hold_id, requester, legal_basis, scope, hours)
+        except vault.VaultError as e:
+            return RedirectResponse(f"/vault?error={e}", status_code=303)
+    return RedirectResponse("/vault?ok=request filed, waiting for a vault approver", status_code=303)
+
+
+@app.post("/vault/{vid}/decide")
+def vault_decide(vid: int, approver: str = Form(...), decision: str = Form(...), note: str = Form(""),
+                 narrow_to: str = Form("")):
+    with db.connect() as conn:
+        try:
+            vault.decide(conn, vid, approver, decision == "approve", note, narrow_to)
+        except vault.VaultError as e:
+            return RedirectResponse(f"/vault?error={e}", status_code=303)
+    return RedirectResponse("/vault?ok=decision recorded", status_code=303)
+
+
+@app.post("/vault/{vid}/read", response_class=HTMLResponse)
+def vault_read(request: Request, vid: int, reader: str = Form(...)):
+    from app.connectors import ALL_CONNECTORS
+    with db.connect() as conn:
+        try:
+            result = vault.read(conn, vid, reader, {c.name: c for c in ALL_CONNECTORS})
+        except vault.VaultError as e:
+            return RedirectResponse(f"/vault?error={e}", status_code=303)
+    return templates.TemplateResponse(request, "vault_read.html", {"vid": vid, "result": result})

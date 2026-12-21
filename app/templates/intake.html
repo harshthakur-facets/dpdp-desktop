@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="card">
+  <h2>Email to the DPO</h2>
+  <p class="muted">Paste the whole email, including the From and Subject lines. The tool takes the sender's address,
+     guesses whether it is an access or erasure request, and starts the 90-day clock.</p>
+  <form method="post" action="/intake/email">
+    <textarea name="raw" required placeholder="From: Asha Rao <asha.rao@example.com>
+To: dpo@facets.cloud
+Subject: Please delete my data
+
+Hi, please delete all personal data you hold about me."></textarea>
+    <p><button class="btn" type="submit">Create request</button></p>
+  </form>
+</div>
+{% endblock %}
