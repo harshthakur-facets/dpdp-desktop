@@ -31,13 +31,13 @@
     {% endfor %}
   </table>
   {% else %}
-  <p class="muted">No requests yet. <a href="/requests/new">Create one</a> or <a href="/intake/email">paste a DPO email</a>.</p>
+  <p class="muted">No requests yet. <a href="/requests/new">Create one</a>, or press "Check mailbox now" to read the DPO mailbox.</p>
   {% endif %}
 </div>
 <div class="card">
   <h3>Connected stores</h3>
-  <ul>{% for c in connectors %}<li>{{ c.name }} (mock{{ ", can erase in mock" if c.can_erase else "" }})</li>{% endfor %}</ul>
+  <ul>{% for c, m in connectors %}<li>{{ c.name }}: <b{% if m.live %} style="color:#cf222e"{% endif %}>{{ m.label }}</b> <span class="muted">({{ m.erase }})</span></li>{% endfor %}</ul>
   <p class="muted">Suppression list: {{ suppressed }} hashed entries.</p>
-  <form method="post" action="/demo/reset"><button class="btn" type="submit">Reset mock HubSpot data</button></form>
+  <form method="post" action="/demo/reset"><button class="btn" type="submit">Reset mock data (does not touch a live HubSpot)</button></form>
 </div>
 {% endblock %}

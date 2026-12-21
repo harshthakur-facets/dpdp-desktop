@@ -1,7 +1,7 @@
 # Erasure Desk (first slice)
 
 A standalone, local tool for DPDP data requests. It **uses mock data only**: requests come in by the dashboard
-or a pasted DPO email, it searches a fake HubSpot, and it walks through verify, approve, erase, re-check and close,
+or an email read from the DPO mailbox, it searches a fake HubSpot, and it walks through verify, approve, erase, re-check and close,
 with an audit log. Nothing here talks to real systems.
 
 ## Run it (macOS)
@@ -18,7 +18,7 @@ Open http://127.0.0.1:8000 and leave Terminal open while you use it. Stop it wit
 
 ## Try the full flow (all mock, nothing real is touched)
 
-1. **DPO email** in the top bar: paste an email from `asha.rao@example.com` asking to delete her data.
+1. **Check mailbox now** on the home page: reads the sample emails in `mock_data/inbox` (an email from `asha.rao@example.com` asking to delete her data becomes a request). Or **New request** in the top bar.
 2. **Mark verified**: say how you checked it is really her.
 3. **Search all stores**: finds 4 HubSpot records (contact, call, linked note, and a company note that mentions her) 8 Praxis records (sessions, a file, memory, feedback, account, membership, and a gateway audit row), 4 Smartlead records (lead and emails) and 4 ClickUp records (comments, an assignment, a mention).
 4. **Approve erasure**: tick the records, then type your name, her email and the number ticked. You can't approve your own request.
@@ -94,6 +94,15 @@ See `NOTICE.md` for what came from Facets code and which open-source tools.
 | `tests/` | Tests for the request flow, email intake and scanners |
 
 The database is the file `erasure_desk.db`, created on first run. Delete it to start fresh.
+
+## The desk never sends email
+
+The desk only **reads** the DPO mailbox (IMAP, read-only: nothing is marked, moved, deleted or sent) and never composes or
+sends mail from anywhere. The "DPO email" page, where an email could be pasted in by hand, was removed from the web UI
+on 2026-12-21, with its route and template. Requests come in through the mailbox poll or **New request**. The suppression
+list holds hashes only. A test (`tests/test_no_email_sending.py`) fails if any app module imports a mail-sending library
+or calls a send function, or if a route named send, compose or reply appears. Replies to the requester are written and
+sent by a person outside the desk.
 
 ## Safety rules for this project
 

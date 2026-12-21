@@ -36,7 +36,7 @@
 
   {% if req.status == "approved" %}
   <form method="post" action="/requests/{{ req.id }}/erase" class="row">
-    <span>Step 4. Approved by <b>{{ req.approved_by }}</b> (plan {{ req.approved_hash }}). Erase now: searches again first and stops if anything changed.</span><button class="btn">Erase (mock)</button>
+    <span>Step 4. Approved by <b>{{ req.approved_by }}</b> (plan {{ req.approved_hash }}). Erase now: searches again first and stops if anything changed.</span><button class="btn">{{ erase_label }}</button><br><span class="muted">{{ stores_note }}</span>
   </form>
   {% endif %}
   {% if req.status == "erased" or (req.status == "discovered" and req.request_type == "access") %}

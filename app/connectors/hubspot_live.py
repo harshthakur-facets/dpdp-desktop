@@ -138,6 +138,18 @@ class HubSpotLiveConnector(Connector):
         self.search_notes: list[str] = []  # things the plan should say about the search that are not failures
         self._adopted_phone: dict[str, str] = {}   # requester email -> the number found on their own contact
 
+    def mode_label(self) -> dict:
+        """For the pages: this is the real HubSpot API, and changes reach only the one account named for them."""
+        portal = os.environ.get("ERASURE_DESK_HUBSPOT_SANDBOX_PORTAL_ID", "").strip()
+        base = os.environ.get("HUBSPOT_BASE_URL", "")
+        if base.startswith("http://127.0.0.1") or base.startswith("http://localhost"):
+            return {"live": False, "label": "dummy HubSpot (local model)",
+                    "erase": "can change the local dummy only" if self.can_erase else "read-only"}
+        if self.can_erase and portal:
+            return {"live": True, "label": f"LIVE HubSpot, test account {portal}",
+                    "erase": f"can search, hold and delete in test account {portal} only"}
+        return {"live": True, "label": "LIVE HubSpot, read-only", "erase": "read-only: changes are switched off"}
+
     def __repr__(self) -> str:  # never show anything configurable
         return "HubSpotLiveConnector()"
 
@@ -192,13 +204,47 @@ class HubSpotLiveConnector(Connector):
             return r.json() if r.content else {}
         raise HubSpotError(f"HubSpot kept answering {r.status_code}; gave up on {method} {path.split('?')[0]}")
 
-    def _search_groups(self, object_type: str, groups: list, props: list) -> list:
-        """HubSpot allows 5 filter groups a search. Asks in chunks of 5 and merges by id."""
+    @staticmethod
+    def _mask(msg: str) -> str:
+        """HubSpot's own message for a rejected search, with any address taken out, for the plan."""
+        return re.sub(r"[\w.+-]+@[\w.-]+", "<address>", msg or "")[:160]
+
+    def _search_groups(self, object_type: str, groups: list, props: list, optional: bool = False, what: str = "") -> list:
+        """HubSpot allows 5 filter groups a search. Asks in chunks of 5, merges by id, and keeps only records that still
+        exist (HubSpot's search index shows deleted records for many minutes: each hit is read back before it is listed).
+        If HubSpot answers 400 to a chunk, each group is tried alone so one bad filter does not blank the rest. A group
+        HubSpot refuses is reported, never silently dropped: as a plan note when it only widens the search (optional), as
+        a gap that needs acknowledging when it is part of the core search."""
         seen: dict = {}
+        rejected: list[str] = []
         for i in range(0, len(groups), 5):
-            for r in self._search(object_type, groups[i:i + 5], props):
+            chunk = groups[i:i + 5]
+            try:
+                rows = self._search(object_type, chunk, props)
+            except HubSpotError as e:
+                if "returned 400" not in str(e):
+                    raise   # a scope, rate limit or outage: the caller reports it
+                rows = []
+                for g in chunk:
+                    try:
+                        rows += self._search(object_type, [g], props)
+                    except HubSpotError as e2:
+                        if "returned 400" not in str(e2):
+                            raise
+                        f = (g.get("filters") or [{}])[0]
+                        rejected.append(f"{f.get('propertyName', '?')} {f.get('operator', '')}: {self._mask(str(e2).split(': ', 1)[-1])}")
+            for r in rows:
                 seen.setdefault(str(r["id"]), r)
-        return list(seen.values())
+        if rejected:
+            label = what or object_type
+            msg = f"HubSpot refused part of the {label} search ({'; '.join(sorted(set(rejected)))[:300]})"
+            if optional:
+                self._note(msg + ": the weaker matches it would find are not listed")
+            else:
+                if msg + ", not searched" not in self.search_gaps:
+                    self.search_gaps.append(msg + ", not searched")
+        live = self._batch_read(object_type, list(seen), ["hs_object_id"]) if seen else {}
+        return [r for i, r in seen.items() if i in live]
 
     def _search(self, object_type: str, groups: list, props: list, limit: int = 100) -> list:
         out, after = [], None
@@ -229,8 +275,8 @@ class HubSpotLiveConnector(Connector):
     def _batch_read(self, object_type: str, ids: list[str], props: list[str]) -> dict[str, dict]:
         out: dict[str, dict] = {}
         for i in range(0, len(ids), 100):
-            data = self._request("POST", f"/crm/v3/objects/{object_type}/batch/read",
-                                 json={"properties": props, "inputs": [{"id": x} for x in ids[i:i + 100]]})
+            data = self._request("POST", f"/crm/v3/objects/{object_type}/batch/read", allow_404=True,
+                                 json={"properties": props, "inputs": [{"id": x} for x in ids[i:i + 100]]}) or {}
             for r in data.get("results", []):
                 out[str(r["id"])] = r.get("properties", {})
         return out
@@ -244,16 +290,19 @@ class HubSpotLiveConnector(Connector):
 
     def _contacts(self, email: str, phone_digits: str) -> list:
         base, wild = self._plus_forms(email)
-        groups = [{"filters": [{"propertyName": "email", "operator": "EQ", "value": email}]},
-                  {"filters": [{"propertyName": "hs_additional_emails", "operator": "CONTAINS_TOKEN", "value": email}]},
-                  # the same mailbox with a +tag (or without one, if the request itself is tagged): possible matches
-                  {"filters": [{"propertyName": "email", "operator": "EQ", "value": base}]},
-                  {"filters": [{"propertyName": "email", "operator": "CONTAINS_TOKEN", "value": wild}]},
-                  {"filters": [{"propertyName": "hs_additional_emails", "operator": "CONTAINS_TOKEN", "value": wild}]}]
+        core = [{"filters": [{"propertyName": "email", "operator": "EQ", "value": email}]},
+                {"filters": [{"propertyName": "hs_additional_emails", "operator": "CONTAINS_TOKEN", "value": email}]}]
         if phone_digits:
-            groups.append({"filters": [{"propertyName": "hs_searchable_calculated_phone_number",
-                                        "operator": "CONTAINS_TOKEN", "value": phone_digits}]})
-        rows = self._search_groups("contacts", groups, CONTACT_PROPS)
+            core.append({"filters": [{"propertyName": "hs_searchable_calculated_phone_number",
+                                      "operator": "CONTAINS_TOKEN", "value": phone_digits}]})
+        # the same mailbox with a +tag (or without one, if the request itself is tagged): possible matches only
+        wide = [{"filters": [{"propertyName": "email", "operator": "EQ", "value": base}]},
+                {"filters": [{"propertyName": "email", "operator": "CONTAINS_TOKEN", "value": wild}]},
+                {"filters": [{"propertyName": "hs_additional_emails", "operator": "CONTAINS_TOKEN", "value": wild}]}]
+        seen = {str(r["id"]): r for r in self._search_groups("contacts", core, CONTACT_PROPS, what="contacts")}
+        for r in self._search_groups("contacts", wide, CONTACT_PROPS, optional=True, what="contacts (+tag forms)"):
+            seen.setdefault(str(r["id"]), r)
+        rows = list(seen.values())
         # HubSpot's wildcard is loose: keep only what is really this mailbox, a +tag form of it, or a phone match
         out = []
         for c in rows:
@@ -274,17 +323,23 @@ class HubSpotLiveConnector(Connector):
             # HubSpot does not say how it splits text into tokens. Ask both ways: the whole address as one token, and
             # every piece of it (asha AND rao AND example AND com) in the same field. Each hit is then confirmed below.
             pieces = [x for x in re.split(r"[^a-z0-9]+", email) if x][:6]
-            groups = []
+            groups, wide = [], []
             for f in fields:
                 groups.append({"filters": [{"propertyName": f, "operator": "CONTAINS_TOKEN", "value": email}]})
                 if len(pieces) > 1:
                     groups.append({"filters": [{"propertyName": f, "operator": "CONTAINS_TOKEN", "value": x} for x in pieces]})
-                if with_variants:
-                    groups.append({"filters": [{"propertyName": f, "operator": "CONTAINS_TOKEN", "value": wild}]})
+                if with_variants:   # +tag forms: only widen the search, so a refusal is a note, not a gap
+                    wide.append({"filters": [{"propertyName": f, "operator": "CONTAINS_TOKEN", "value": wild}]})
                     if base != email:
-                        groups.append({"filters": [{"propertyName": f, "operator": "CONTAINS_TOKEN", "value": base}]})
+                        wide.append({"filters": [{"propertyName": f, "operator": "CONTAINS_TOKEN", "value": base}]})
             try:
-                rows = self._search_groups(PLURAL[kind], groups, fields + ["hs_timestamp"])
+                found = {str(r["id"]): r for r in self._search_groups(PLURAL[kind], groups, fields + ["hs_timestamp"],
+                                                                      what=f"{PLURAL[kind]} text")}
+                if wide:
+                    for r in self._search_groups(PLURAL[kind], wide, fields + ["hs_timestamp"], optional=True,
+                                                 what=f"{PLURAL[kind]} text (+tag forms)"):
+                        found.setdefault(str(r["id"]), r)
+                rows = list(found.values())
             except HubSpotError as e:
                 self._gap(f"{PLURAL[kind]} text", e)
                 continue
@@ -312,7 +367,8 @@ class HubSpotLiveConnector(Connector):
             groups = [{"filters": [{"propertyName": f, "operator": "CONTAINS_TOKEN", "value": t} for t in toks]}
                       for f in fields[:1] for toks in self._phone_token_groups(digits)]   # the body; titles rarely hold numbers
             try:
-                rows = self._search_groups(PLURAL[kind], groups, fields + ["hs_timestamp"])
+                rows = self._search_groups(PLURAL[kind], groups, fields + ["hs_timestamp"], optional=True,
+                                           what=f"{PLURAL[kind]} text (phone number)")
             except HubSpotError as e:
                 self._gap(f"{PLURAL[kind]} text (phone)", e)
                 continue
@@ -334,7 +390,7 @@ class HubSpotLiveConnector(Connector):
         groups = [{"filters": [{"propertyName": f, "operator": "CONTAINS_TOKEN", "value": w.casefold()} for w in (first, last)]}
                   for f in fields]
         try:
-            rows = self._search_groups("notes", groups, fields + ["hs_timestamp"])
+            rows = self._search_groups("notes", groups, fields + ["hs_timestamp"], optional=True, what="notes text (name)")
         except HubSpotError as e:
             self._gap("notes text (name)", e)
             return []

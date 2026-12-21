@@ -30,4 +30,14 @@ ALL_CONNECTORS: list[Connector] = [
     _hubspot(), PraxisMongoConnector(), SmartleadMockConnector(), ClickUpMockConnector(),
 ]
 
-__all__ = ["Connector", "Finding", "ALL_CONNECTORS", "BillingMockConnector"]
+def mode_label(c: Connector) -> dict:
+    """What a connector really is, for the pages: {'live': bool, 'label': text, 'erase': text}. HubSpot live is the real
+    API (a developer test account while writes are limited to one), never 'mock'."""
+    if hasattr(c, "mode_label"):
+        return c.mode_label()
+    live = getattr(c, "mock", True) is False
+    return {"live": live, "label": "live" if live else "mock",
+            "erase": ("can erase" if c.can_erase else "read-only") + ("" if live else " (mock data only)")}
+
+
+__all__ = ["mode_label", "Connector", "Finding", "ALL_CONNECTORS", "BillingMockConnector"]

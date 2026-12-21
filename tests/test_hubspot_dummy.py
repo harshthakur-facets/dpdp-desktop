@@ -185,6 +185,7 @@ def _live_on_dummy(monkeypatch, token, optout=None, **dummy):
     from testbed.hubspot_dummy import runner
     from testbed.hubspot_dummy.server import DummyHubSpot
     from app.connectors.hubspot_live import HubSpotLiveConnector
+    dummy.setdefault("burst_limit", 100000)   # these tests space calls by 10 ms, far faster than the real connector (250 ms)
     hs = DummyHubSpot(**dummy)
     srv = runner.start(hs)
     monkeypatch.setenv("HUBSPOT_BASE_URL", srv.url)
@@ -465,5 +466,49 @@ def test_recycling_bin_is_named_in_the_plan_and_weak_matches_go_through_erase(mo
         name_ptr = next(p for p, r in rows.items() if r["matched_on"] == "name_text")
         assert res[name_ptr] == "manual_task" and res[f"hubspot:note/{exact}"] == "redacted"
         assert me
+    finally:
+        srv.stop()
+
+
+def test_a_stale_search_index_does_not_list_deleted_records(monkeypatch):
+    """Found on the real test account: HubSpot's search kept showing deleted records for 10+ minutes, so the plan listed
+    records already in the bin. Every hit is read back before it is listed."""
+    hs, srv, c, _ = _live_on_dummy(monkeypatch, "dummy-sandbox-full", stale_search=True, search_per_second=1000)
+    try:
+        me = _person(hs, "priya.nair@example.com")
+        gone_contact = _person(hs, "priya.nair+old@example.com")
+        live_note = _note(hs, "Reply from priya.nair@example.com: yes.")
+        dead_note = _note(hs, "Old reply from priya.nair@example.com")
+        c.erase_many([(f"hubspot:note/{dead_note}", "delete")], ["priya.nair@example.com"], None)      # archived
+        hs.gdpr_delete({"objectId": gone_contact})                                                      # permanently deleted
+        assert hs.objects["notes"][dead_note]["archived"] and any(r["id"] == dead_note for r in
+               hs.search("notes", {"filterGroups": [{"filters": [{"propertyName": "hs_note_body", "operator": "CONTAINS_TOKEN",
+                                                                     "value": "priya.nair@example.com"}]}], "limit": 100})["results"])
+        got = _find(c, "priya.nair@example.com")
+        assert f"hubspot:contact/{me}" in got and f"hubspot:note/{live_note}" in got
+        assert f"hubspot:note/{dead_note}" not in got and f"hubspot:contact/{gone_contact}" not in got
+        assert f"hubspot:note/{dead_note}" not in c.leftover_scan("priya.nair@example.com")
+    finally:
+        srv.stop()
+
+
+def test_a_filter_hubspot_refuses_is_isolated_and_named_not_fatal(monkeypatch):
+    """Found on the real test account: searching email text answered 400 and the whole type was marked unreadable. Now each
+    group is tried alone: the refused one is named in the plan, the rest still search."""
+    hs, srv, c, _ = _live_on_dummy(monkeypatch, "dummy-sandbox-full", reject_filters=("hs_email_text",), search_per_second=1000)
+    try:
+        _person(hs, "priya.nair@example.com")
+        call = _note(hs, "Voicemail for priya.nair@example.com", kind="calls", field="hs_call_body")
+        mail = _note(hs, "Forwarded from priya.nair@example.com", kind="emails", field="hs_email_text")
+        c.search_gaps, c.search_notes = [], []
+        got = _find(c, "priya.nair@example.com")
+        assert f"hubspot:call/{call}" in got and f"hubspot:email/{mail}" not in got
+        assert any("hs_email_text" in g and "refused" in g and "not searched" in g for g in c.search_gaps)   # needs acknowledging
+        assert not any("priya.nair@" in g for g in c.search_gaps)                                          # no address in the plan
+        # a refused filter that only widens the search (the +tag wildcard) is a note, not a gap
+        hs.reject_filters = {"hs_call_body"}
+        c.search_gaps, c.search_notes = [], []
+        _find(c, "priya.nair@example.com")
+        assert any("hs_call_body" in g for g in c.search_gaps)
     finally:
         srv.stop()

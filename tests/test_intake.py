@@ -14,9 +14,9 @@ def test_access_email_without_headers():
     assert p["email"] == "ben.cole@example.org" and p["request_type"] == "access"
 
 
-def test_unclear_email_becomes_request(client):
-    r = client.post("/intake/email", data={"raw": "From: x@example.com\nSubject: Hello\n\nQuestion about you."},
-                    follow_redirects=False)
-    rid = r.headers["location"].rsplit("/", 1)[1]
-    page = client.get(f"/requests/{rid}").text
-    assert "dpo_email" in page and "unclear" in page
+def test_the_dpo_email_page_is_gone_and_the_mailbox_is_still_read(client):
+    """The desk only READS the DPO mailbox. The paste-an-email page was removed; reading goes through the mailbox poll."""
+    assert client.get("/intake/email").status_code == 404
+    assert client.post("/intake/email", data={"raw": "From: x@example.com\n\nhi"}).status_code in (404, 405)
+    assert "DPO email" not in client.get("/").text and "/intake/email" not in client.get("/").text
+    assert client.post("/mailbox/poll", follow_redirects=False).status_code in (200, 303)   # reading still works

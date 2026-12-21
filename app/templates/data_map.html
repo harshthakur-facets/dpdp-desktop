@@ -43,7 +43,7 @@
       <div class="muted">{{ s.group }}</div>
       <div class="muted">{{ s.retention[:90] }}{% if s.retention|length > 90 %}…{% endif %}</div>
       <div>{% if s.auto == "yes" %}<span class="tag c-v">automatable</span>{% elif s.auto == "partial" %}<span class="tag c-i">partly</span>{% else %}<span class="tag c-u">manual</span>{% endif %}</div>
-      <div>{% if s.connector and s.connector in live %}{{ s.connector }} (mock){% else %}<span class="muted">none yet</span>{% endif %}</div>
+      <div>{% if s.connector and s.connector in live %}{{ s.connector }} ({{ labels.get(s.connector, "mock") }}){% else %}<span class="muted">none yet</span>{% endif %}</div>
       <div><span class="tag c-v">{{ s.counts.v }}</span> <span class="tag c-i">{{ s.counts.i }}</span> <span class="tag c-u">{{ s.counts.u }}</span></div>
     </summary>
     <div class="dm-grid">
@@ -65,7 +65,7 @@
       <div class="muted">{{ s.group }}</div>
       <div class="muted">{{ s.retention[:90] }}{% if s.retention|length > 90 %}…{% endif %}</div>
       <div>{% if s.auto == "yes" %}<span class="tag c-v">automatable</span>{% elif s.auto == "partial" %}<span class="tag c-i">partly</span>{% else %}<span class="tag c-u">manual</span>{% endif %}</div>
-      <div>{% if s.connector and s.connector in live %}{{ s.connector }} (mock){% else %}<span class="muted">none yet</span>{% endif %}</div>
+      <div>{% if s.connector and s.connector in live %}{{ s.connector }} ({{ labels.get(s.connector, "mock") }}){% else %}<span class="muted">none yet</span>{% endif %}</div>
       <div><span class="tag c-v">{{ s.counts.v }}</span> <span class="tag c-i">{{ s.counts.i }}</span> <span class="tag c-u">{{ s.counts.u }}</span></div>
     </summary>
     <div class="dm-grid">

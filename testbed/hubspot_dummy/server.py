@@ -19,6 +19,7 @@ What it models (each one is something the real connector depends on):
     with X-HubSpot-RateLimit-* headers, and search at 5 requests a second per account with no such headers.
     429 answers carry no Retry-After header unless asked (HubSpot's usually do not).
   * Chaos: a fraction of answers can be turned into 429 or 502 on purpose, from a fixed seed so runs repeat.
+  * stale_search lists deleted records in search (index lag); reject_filters answers 400 to filters on those properties.
   * Batch archive and batch update (100 ids a call). `unreadable` types answer 403 MISSING_SCOPES to every call.
   * Read-only properties (system, calculated, hs_email_optout) answer 400 READ_ONLY_VALUE, as HubSpot does. Addresses are
     stored in lower case. POST /communication-preferences/v4/statuses/{email}/unsubscribe-all?channel=EMAIL opts out.
@@ -150,7 +151,8 @@ class ApiError(Exception):
 class DummyHubSpot:
     def __init__(self, seed=None, burst_limit: int = 100, search_per_second: int = 5, chaos: float = 0.0,
                  chaos_seed: int = 7, send_retry_after: bool = False, tokeniser: str = "words",
-                 tokens: Optional[dict] = None, clock=time.monotonic, unreadable: tuple = ()):
+                 tokens: Optional[dict] = None, clock=time.monotonic, unreadable: tuple = (),
+                 stale_search: bool = False, reject_filters: tuple = ()):
         self.lock = threading.RLock()
         self.burst_limit, self.search_per_second = burst_limit, search_per_second
         self.chaos, self.send_retry_after = chaos, send_retry_after
@@ -158,6 +160,8 @@ class DummyHubSpot:
         self.tok = Tokeniser(tokeniser)
         self.tokens = dict(tokens or TOKENS)
         self.clock = clock
+        self.stale_search = stale_search   # the search index still lists deleted records (seen for 10+ minutes on a real account)
+        self.reject_filters = set(reject_filters)   # property names whose filters answer 400, as HubSpot does for some text properties
         self.unreadable = set(unreadable)   # object types the token may not read at all (as a missing granular scope does)
         self._seed = seed
         self.reset()
@@ -172,6 +176,7 @@ class DummyHubSpot:
             self.blocklist: set[str] = set()
             self.optouts: set[str] = set()
             self.gdpr_deleted: list[str] = []
+            self.ghosts: dict[str, list] = {t: [] for t in OBJECT_TYPES}   # permanently deleted, still in a stale search index
             self.log: list[dict] = []
             self.hits: dict[str, deque] = {}
             self.search_hits: dict[int, deque] = {}
@@ -303,6 +308,9 @@ class DummyHubSpot:
             raise ApiError(400, "VALIDATION_ERROR", "Too many filters: at most 5 filterGroups, 6 filters each, 18 in total")
         for g in groups:
             for f in g.get("filters", []):
+                if f.get("propertyName") in self.reject_filters:
+                    raise ApiError(400, "VALIDATION_ERROR", f"Cannot filter on property '{f.get('propertyName')}' with operator "
+                                   f"{f.get('operator')}")
                 if f.get("propertyName") not in self.known_props(otype) | SYSTEM_PROPS:
                     raise ApiError(400, "VALIDATION_ERROR", f"There was a problem with the request: property "
                                    f"{f.get('propertyName')!r} does not exist")
@@ -310,8 +318,9 @@ class DummyHubSpot:
         if start + limit > 10000:
             raise ApiError(400, "VALIDATION_ERROR", "Search results are limited to 10,000; page further with filters")
         rows = []
-        for rec in sorted(self.objects[otype].values(), key=lambda r: int(r["id"])):
-            if rec["archived"]:
+        pool = list(self.objects[otype].values()) + (self.ghosts[otype] if self.stale_search else [])
+        for rec in sorted(pool, key=lambda r: int(r["id"])):
+            if rec["archived"] and not self.stale_search:
                 continue
             p = self.computed(otype, rec)
             if not groups or any(all(self._match(p.get(f["propertyName"]), f) for f in g.get("filters", [])) for g in groups):
@@ -379,6 +388,7 @@ class DummyHubSpot:
             if otype in ("notes", "emails", "meetings") and not links:
                 self.objects[otype].pop(oid, None)
                 self.assoc.pop(other, None)
+        self.ghosts["contacts"].append(copy.deepcopy(rec))
         del self.objects["contacts"][key]  # gone for good, also from the recycling bin
         self.gdpr_deleted.append(key)
 

@@ -76,7 +76,7 @@ class FakeHubSpot:
         if m:
             res = []
             for i in body["inputs"]:
-                rec = self.activities.get(m[1], {}).get(i["id"])
+                rec = self.contacts.get(i["id"]) if m[1] == "contacts" else self.activities.get(m[1], {}).get(i["id"])
                 if rec:
                     res.append({"id": i["id"], "properties": {k: v for k, v in rec.items() if k in body["properties"]}})
             return httpx.Response(200, json={"results": res})
@@ -265,3 +265,27 @@ def test_full_request_with_the_live_connector_against_the_fake(monkeypatch, tmp_
     assert "hubspot_optout" in {t["platform"] for t in ad_audiences.tasks(conn, rid) if t["status"] == "open"}
     with pytest.raises(erasure.StepError, match="manual task"):
         erasure.close(conn, rid, "bot")
+
+
+def test_pages_say_live_hubspot_not_mock(monkeypatch, tmp_path, client):
+    """Found when the desk was pointed at the real test account: the pages still said 'mock'."""
+    from app.connectors import mode_label
+    from app.connectors.hubspot_mock import HubSpotMockConnector
+    monkeypatch.delenv("HUBSPOT_BASE_URL", raising=False)
+    monkeypatch.delenv("ERASURE_DESK_HUBSPOT_SANDBOX_WRITES", raising=False)
+    monkeypatch.delenv("ERASURE_DESK_HUBSPOT_SANDBOX_PORTAL_ID", raising=False)
+    live = HubSpotLiveConnector()
+    assert mode_label(live)["label"] == "LIVE HubSpot, read-only" and mode_label(live)["live"]
+    monkeypatch.setenv("ERASURE_DESK_HUBSPOT_SANDBOX_WRITES", "1")
+    monkeypatch.setenv("ERASURE_DESK_HUBSPOT_SANDBOX_PORTAL_ID", "248463046")
+    assert mode_label(live)["label"] == "LIVE HubSpot, test account 248463046"
+    monkeypatch.setenv("HUBSPOT_BASE_URL", "http://127.0.0.1:9")
+    assert "dummy" in mode_label(live)["label"] and not mode_label(live)["live"]
+    monkeypatch.delenv("HUBSPOT_BASE_URL")
+    assert mode_label(HubSpotMockConnector())["label"] == "mock"
+    monkeypatch.setattr("app.main.ALL_CONNECTORS", [live])
+    page = client.get("/").text
+    assert "LIVE HubSpot, test account 248463046" in page and "(mock" not in page.split("Connected stores")[1].split("Suppression")[0]
+    assert "test account 248463046 only" in page
+    dm = client.get("/data-map").text
+    assert "hubspot (LIVE HubSpot, test account 248463046)" in dm

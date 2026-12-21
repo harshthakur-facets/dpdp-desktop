@@ -18,13 +18,12 @@ import threading
 import time
 from contextlib import asynccontextmanager
 
-from app import ad_audiences, assist, automation, data_map, db, erasure, holds, mailbox, vault
+from app import ad_audiences, automation, data_map, db, erasure, holds, mailbox, vault
 from app import report as report_mod
 from app.discovery import run_discovery
 from app import retention_policy
-from app.connectors import ALL_CONNECTORS
+from app.connectors import ALL_CONNECTORS, mode_label
 from app.discovery import run_discovery
-from app.intake import parse_dpo_email
 from app.scanners import free_text, personal_data, retention, vendors
 
 
@@ -89,7 +88,7 @@ def index(request: Request):
         ).fetchall()
         suppressed = conn.execute("SELECT COUNT(*) FROM suppression").fetchone()[0]
     return templates.TemplateResponse(request, "index.html", {
-        "requests": rows, "connectors": ALL_CONNECTORS, "suppressed": suppressed,
+        "requests": rows, "connectors": [(c, mode_label(c)) for c in ALL_CONNECTORS], "suppressed": suppressed,
         "attention": [r for r in rows if r["needs_attention"] and r["status"] != "closed"],
         "source": mailbox.get_source().label, "polled": request.query_params.get("polled")})
 
@@ -155,29 +154,6 @@ def add_alias(rid: int, alias: str = Form(...), proof: str = Form("")):
     return RedirectResponse(f"/requests/{rid}", status_code=303)
 
 
-@app.get("/intake/email", response_class=HTMLResponse)
-def intake_form(request: Request):
-    return templates.TemplateResponse(request, "intake.html", {})
-
-
-@app.post("/intake/email")
-def intake_email(raw: str = Form(...)):
-    parsed = parse_dpo_email(raw)
-    if "@" not in parsed["email"]:
-        raise HTTPException(400, "Could not find the sender's email address in the pasted text")
-    with db.connect() as conn:
-        rid = db.create_request(conn, parsed["email"], parsed["phone"], "dpo_email",
-                                parsed["request_type"], OPERATOR, subject=parsed["subject"])
-        suggestion = assist.classify_email(raw)  # None unless Claude assist is switched on
-        if suggestion:
-            db.audit(conn, rid, "claude-assist", "type_suggested", suggestion)
-            if parsed["request_type"] == "unclear" and suggestion["request_type"] in ("erasure", "access"):
-                conn.execute("UPDATE requests SET request_type = ? WHERE id = ?", (suggestion["request_type"], rid))
-                db.audit(conn, rid, "claude-assist", "type_set", {"type": suggestion["request_type"]})
-        conn.commit()
-    return back(rid)
-
-
 def _chain(row) -> list:
     """The hops that led to a record, as plain lines: [{'text': ..., 'score': ...}]."""
     try:
@@ -198,7 +174,9 @@ def request_detail(request: Request, rid: int, error: Optional[str] = None):
         tasks = ad_audiences.tasks(conn, rid)
     items = [{**dict(r), "chain": _chain(r)} for r in items]
     return templates.TemplateResponse(request, "request.html", {
-        "req": req, "items": items, "events": events, "error": error, "operator": OPERATOR, "guard": guard, "tasks": tasks})
+        "req": req, "items": items, "events": events, "error": error, "operator": OPERATOR, "guard": guard, "tasks": tasks,
+        "erase_label": "Erase" + ("" if any(mode_label(c)["live"] for c in ALL_CONNECTORS) else " (mock)"),
+        "stores_note": "; ".join(f"{c.name}: {mode_label(c)['label']}" for c in ALL_CONNECTORS)})
 
 
 @app.post("/requests/{rid}/tasks/{tid}")
@@ -329,9 +307,10 @@ def demo_reset():
 @app.get("/data-map", response_class=HTMLResponse)
 def data_map_page(request: Request):
     live = {c.name for c in ALL_CONNECTORS}
+    labels = {c.name: mode_label(c)["label"] for c in ALL_CONNECTORS}
     totals = {l: sum(st["counts"][l] for st in data_map.STORES) for l in "viu"}
     return templates.TemplateResponse(request, "data_map.html", {
-        "stores": data_map.STORES, "decisions": data_map.DECISIONS, "live": live, "groups": data_map.GROUPS,
+        "stores": data_map.STORES, "decisions": data_map.DECISIONS, "live": live, "labels": labels, "groups": data_map.GROUPS,
         "fields": data_map.FIELDS, "totals": totals})
 
 
