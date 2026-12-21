@@ -19,7 +19,7 @@ def test_one_click_search_needs_no_identity_check_but_hold_and_handover_do(clien
     assert db.get_request(conn, rid)["status"] == "discovered"                         # searched at once, no verify step
     assert conn.execute("SELECT COUNT(*) FROM manifest_items WHERE request_id = ?", (rid,)).fetchone()[0] >= 4
     page = client.get(f"/requests/{rid}").text
-    assert "Searched every store" in page and "hubspot: " in page and "Not searched yet" not in page
+    assert "Searched every store" in page and "HubSpot 4" in page and "Not searched yet" not in page
     assert "Identity not checked yet" in page
     # handing over and closing a look-up needs the identity check
     assert "error=" in client.post(f"/requests/{rid}/close", follow_redirects=False).headers["location"]
@@ -31,7 +31,7 @@ def test_one_click_search_needs_no_identity_check_but_hold_and_handover_do(clien
                .headers["location"].rsplit("/", 1)[1])
     client.post(f"/requests/{rid2}/type", data={"request_type": "erasure"})
     page = client.get(f"/requests/{rid2}").text
-    assert "HELD until" in page and "SHOWN to the person" not in page                    # re-searched as an erasure plan
+    assert "Held until" in page and "Shown to the person" not in page                    # re-searched as an erasure plan
     ids = [x["id"] for x in conn.execute("SELECT id FROM manifest_items WHERE request_id = ? AND include_item = 1", (rid2,))]
     r = client.post(f"/requests/{rid2}/approve", data={"approver": "priya", "typed_email": "asha.rao@example.com",
                                                       "confirm_count": str(len(ids)), "include": [str(i) for i in ids]},
@@ -120,7 +120,7 @@ def test_access_request_plan_says_show_not_hold_or_delete(client):
     actions = {r["action"] for r in conn.execute("SELECT action FROM manifest_items WHERE request_id = ?", (rid,))}
     assert actions == {"show"} and conn.execute("SELECT COUNT(*) FROM manifest_items WHERE hold_until IS NOT NULL").fetchone()[0] == 0
     page = client.get(f"/requests/{rid}").text
-    assert "SHOWN to the person in the access report" in page and "HOLD until" not in page and "deleted by the timer" not in page
+    assert "Shown to the person in the report" in page and "Held until" not in page and "deleted by the timer" not in page
     md = client.get(f"/requests/{rid}/report.md").text
     assert "shown to them" in md and "What the person is shown" in md and "records: " not in md
     assert "Would be held until" not in md and "Planned, not acted on yet" not in md
@@ -128,11 +128,11 @@ def test_access_request_plan_says_show_not_hold_or_delete(client):
     assert "What the person is shown" in html and "Would be held until" not in html
     # the erasure request for the same person still says HOLD
     rid2 = discovered(client, "asha.rao@example.com", "erasure")
-    assert "HELD until" in client.get(f"/requests/{rid2}").text
+    assert "Held until" in client.get(f"/requests/{rid2}").text
     # an access request turned into an erasure request is searched again at once, so its plan says HOLD, not "shown"
     client.post(f"/requests/{rid}/type", data={"request_type": "erasure"})
     page = client.get(f"/requests/{rid}").text
-    assert "HELD until" in page and "SHOWN to the person" not in page
+    assert "Held until" in page and "Shown to the person" not in page
 
 
 def test_not_searched_yet_is_shown_only_before_a_search(client):
@@ -145,10 +145,10 @@ def test_not_searched_yet_is_shown_only_before_a_search(client):
     assert "Not searched yet" in page and "What we found (0)" not in page and "Search all stores" in page
     client.post(f"/requests/{rid}/discover")
     page = client.get(f"/requests/{rid}").text
-    assert "Not searched yet" not in page and "Searched every store" in page and "What we found (" in page
+    assert "Not searched yet" not in page and "Searched every store" in page and "Search finished" in page
     # the home page has the one-box search
     home = client.get("/").text
-    assert "Find a person" in home and 'name="email"' in home and "Search all stores" in home
+    assert "Find a person" in home and 'name="email"' in home and 'value="access"' in home and ">Find</button>" in home and ">Erase</button>" in home
 
 
 def _ticked(rid):
@@ -163,8 +163,8 @@ def test_press_and_hold_replaces_typing_but_keeps_every_backend_safeguard(client
     page = client.get(f"/requests/{rid}").text
     # the page: a plain summary, the hold button, the checkbox alternative; none of the typing fields
     assert "Hold to approve" in page and "Press and hold for 2 seconds" in page and "Can't hold?" in page
-    assert "If you go ahead:" in page and "held (locked and kept in the system " in page
-    assert "Nothing is deleted today" in page and "HELD until" in page and "Not deleted today" in page   # plain words
+    assert "If you go ahead:" in page and "Plan: hold " in page and "Review and approve below" in page
+    assert "Nothing is deleted today" in page and "Held until" in page and "then deleted" in page   # plain words
     assert 'name="typed_email"' not in page and 'name="confirm_count"' not in page and "Final approval" not in page
     assert 'id="reason-block" style="display:none"' in page        # every ticked record is an exact match: no identity text
     assert 'id="second-block" style="display:none"' in page and "a second approver" in page and 'data-limit="50"' in page
@@ -213,7 +213,7 @@ def test_identity_sits_next_to_the_button_and_refusals_are_logged(client):
                           follow_redirects=False).headers["location"].rsplit("/", 1)[1])
     conn = db.connect()
     page = client.get(f"/requests/{rid}").text
-    assert 'name="identity_method"' in page and "Check identity first" in page or "how do you know this is the person" in page
+    assert 'name="identity_method"' in page and "How do you know this is the person?" in page and "identity first" in page
     assert "The requester&#39;s address matches every ticked record exactly" in page or "matches every ticked record exactly" in page
     ids = [x["id"] for x in conn.execute("SELECT id FROM manifest_items WHERE request_id = ? AND include_item = 1", (rid,))]
     # refused (no identity given): it is written to the audit log with who and why
@@ -236,17 +236,18 @@ def test_identity_sits_next_to_the_button_and_refusals_are_logged(client):
     acts = [(e["action"], e["actor"]) for e in conn.execute("SELECT action, actor FROM audit_events WHERE request_id = ?", (rid,))]
     assert ("identity_verified", "priya") in acts
     page = client.get(f"/requests/{rid}").text
-    assert "What happened:" in page and "held, not deleted yet" in page and "Rule 8(3)" in page
+    assert "Done:" in page and "held between" in page and "still in their systems, deleted automatically then" in page
+    assert "What happened" in page and "Close request" in page
 
 
 def test_the_page_says_when_something_is_deleted_now_and_the_hold_button_names_the_dates(client):
     rid = discovered(client)
     page = client.get(f"/requests/{rid}").text
     # a redact is "now", a hold is "until <date>", and there is a data-until for the button's label
-    assert "Person&#39;s email and phone cut out now" in page or "email and phone cut out now" in page
+    assert "Their email and phone are cut out now" in page
     import re
     assert re.search(r'data-until="\d{4}-\d{2}-\d{2}"', page)
-    assert "HELD until <b>" in page and re.search(r"HELD until <b>\d{1,2} [A-Z][a-z]{2} \d{4}</b>", page)
+    assert re.search(r"Held until <b>\d{1,2} [A-Z][a-z]{2} \d{4}</b>, then deleted", page)
 
 
 def test_the_plan_explains_each_hold_date_and_says_when_a_record_cannot_be_locked(client, monkeypatch):
@@ -255,8 +256,9 @@ def test_the_plan_explains_each_hold_date_and_says_when_a_record_cannot_be_locke
     monkeypatch.setattr(hub, "can_lock", lambda ptr: "contact/" in ptr, raising=False)   # as live HubSpot in full mode
     rid = discovered(client)
     page = client.get(f"/requests/{rid}").text
-    assert "one year after this record&#39;s own date" in page or "one year after this record's own date" in page
-    assert "It cannot be locked in hubspot" in page and "Locked and restricted, deleted automatically then" in page
+    assert "A year after the record's own date" in page
+    assert "It cannot be locked in HubSpot</b>, so it stays visible there until then" in page
+    assert "cannot be locked in HubSpot, so they stay visible until then" in page   # and in the summary plan
 
 
 def test_live_hubspot_can_lock_only_contacts_unless_minimal(monkeypatch):
@@ -266,3 +268,30 @@ def test_live_hubspot_can_lock_only_contacts_unless_minimal(monkeypatch):
     assert c.can_lock("hubspot:contact/1") and not c.can_lock("hubspot:note/2") and not c.can_lock("hubspot:call/3")
     monkeypatch.setenv("ERASURE_DESK_HELD_COPY", "minimal")
     assert c.can_lock("hubspot:note/2")      # cut down to the whitelist: that is its lock
+
+
+def test_simple_pages_erase_searches_once_and_details_stay_behind_a_toggle(client):
+    """The simplified desk: Erase from the home box searches once as an erasure; the home list shows status chips; the
+    request page keeps record IDs, scores and the audit log behind "Details"; weak matches sit under "Possible matches"."""
+    from app import db
+    r = client.post("/requests", data={"email": "asha.rao@example.com", "request_type": "erasure"}, follow_redirects=False)
+    rid = int(r.headers["location"].rsplit("/", 1)[1])
+    conn = db.connect()
+    assert db.get_request(conn, rid)["request_type"] == "erasure" and db.get_request(conn, rid)["status"] == "discovered"
+    assert len([e for e in conn.execute("SELECT 1 FROM audit_events WHERE request_id = ? AND action = 'jump_ran'", (rid,))]) == 1
+    home = client.get("/").text
+    assert "needs review</span>" in home and "Open requests" in home
+    page = client.get(f"/requests/{rid}").text
+    head, details = page.split("<summary><b>Details</b>")
+    assert "hubspot:contact/101" not in head and "hubspot:contact/101" in details     # pointer IDs only under Details
+    assert "Audit log" not in head and "Audit log" in details and "confidence" not in head
+    assert "<th>Record</th><th>Why it matched</th>" in head and "Their email address" in head
+    assert "This search cannot see" in head
+    # a phone-only (weak) match is under "Possible matches", unticked
+    rid2 = db.create_request(conn, "unknown@example.com", "+1 (415) 555-0103", "dashboard", "erasure", "t")
+    client.post(f"/requests/{rid2}/discover")
+    page2 = client.get(f"/requests/{rid2}").text
+    assert "Possible matches (" in page2 and "could be someone else" in page2
+    # nav: Requests / Held / Settings, the rest under More
+    assert all(x in home for x in ('href="/holds"', 'href="/settings"', "<summary>More</summary>", 'href="/data-map"'))
+    assert "Connected stores" in client.get("/settings").text and "MOCK DATA" in home

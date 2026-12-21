@@ -1,168 +1,198 @@
 {% extends "base.html" %}
+{% macro what(i) -%}
+  {%- if i.action == "show" -%}Shown to the person in the report.
+  {%- elif i.action == "hold" -%}
+    {%- if i.hold_until and i.hold_until <= today_iso() -%}Held only until <b>today</b>, then deleted by the timer.
+      <br><span class="muted">Its year (from its own date{% if i.record_date %}, {{ i.record_date|nicedate }}{% endif %}) is already up.</span>
+    {%- else -%}Held until <b>{{ i.hold_until|nicedate }}</b>, then deleted.
+      <br><span class="muted">A year after the record's own date{% if i.record_date %} ({{ i.record_date|nicedate }}){% endif %}.</span>
+    {%- endif -%}
+    {%- if not i.lockable %}<br><span class="muted"><b>It cannot be locked in {{ i.store|store }}</b>, so it stays visible there until then.</span>{% endif -%}
+  {%- elif i.action == "redact" -%}Their email and phone are cut out now. The record stays.
+  {%- else -%}Deleted now.{%- endif -%}
+{%- endmacro %}
+{% macro result(i) -%}
+  {%- if i.result == "held" or (i.result == "manual_task" and i.action == "hold") -%}<span class="chip held">held</span>
+  {%- elif i.result in ("deleted", "already_gone") -%}<span class="chip done">deleted</span>
+  {%- elif i.result == "redacted" -%}<span class="chip done">cut out</span>
+  {%- elif i.result == "skipped_by_reviewer" -%}<span class="chip wait">not touched (not ticked)</span>
+  {%- elif i.result -%}<span class="chip person">{{ i.result.replace("_", " ") }}</span>{%- endif -%}
+{%- endmacro %}
+{% macro rows(list, reviewing) -%}
+  {% for i in list %}
+  <tr>{% if reviewing %}<td style="width:28px"><input type="checkbox" class="act" name="include" value="{{ i.id }}" data-action="{{ i.action }}"
+        data-low="{{ 1 if i.confidence == 'low' else 0 }}" data-until="{{ i.hold_until or '' }}" aria-label="Act on {{ i.store }} {{ i.record_type }}"
+        style="width:20px; height:20px" {{ "checked" if i.include_item else "" }}></td>{% endif %}
+    <td><b>{{ i.store|store }} {{ i.record_type.replace("_", " ") }}</b><br><span class="muted">{{ i.summary }}</span></td>
+    <td>{{ i.matched_on|why }}</td>
+    <td>{% if i.result %}{{ result(i) }}{% if i.action == "hold" and i.hold_until and i.result != "skipped_by_reviewer" %} until <b>{{ i.hold_until|nicedate }}</b>, then deleted
+        {%- if not i.lockable %}<br><span class="muted"><b>It cannot be locked in {{ i.store|store }}</b>, so it stays visible there until then.</span>{% endif %}{% endif %}
+        {% else %}{{ what(i) }}{% endif %}</td></tr>
+  {% endfor %}
+{%- endmacro %}
 {% block content %}
-{% if error %}<p class="error">{{ error }}</p>{% endif %}
+{% if error %}<p class="error"><b>That did not go through:</b> {{ error }}</p>{% endif %}
 {% if req.needs_attention and req.status != "closed" %}
-<div class="card" style="border-color:#d4a72c">
+<div class="note" style="margin-bottom:18px">
   <b>Needs a person:</b> {{ req.needs_attention }}
   <form method="post" action="/requests/{{ req.id }}/resolve" class="row" style="margin-top:8px">
-    <input name="note" placeholder="What you did (optional)"><button class="btn">Mark as handled</button>
+    <input name="note" placeholder="What you did (optional)"><button class="btn quiet small">Mark as handled</button>
   </form>
 </div>
 {% endif %}
+
+{# ---------- the summary card: what we found, the plan, and the one next step ---------- #}
 <div class="card">
-  <h2>Request #{{ req.id }}: {{ req.email }}</h2>
-  <p>Type: <b>{{ req.request_type }}</b> · Channel: {{ req.channel }} · Status: <b>{{ req.status }}</b>
-     {% if req.subject %}<br>Subject: {{ req.subject }}{% endif %}<br>
-     <span class="muted">Received {{ req.received_at }} · Respond by {{ req.due_at[:10] }}
-     {% if req.status != "closed" %}({{ days_left(req.due_at) }} days left){% endif %}</span></p>
+  <h1>{{ req.email }}</h1>
+  <div class="muted" style="margin:0 0 14px">
+    {{ {"erasure": "Erase", "access": "Find (look-up)"}.get(req.request_type, "Type not clear yet") }} ·
+    {% if req.status == "closed" %}finished{% else %}respond by {{ req.due_at|nicedate }} ({{ days_left(req.due_at) }} days left){% endif %} ·
+    <a href="/requests/{{ req.id }}/report">Report</a>
+    {% if req.request_type in ("access", "erasure") and req.status in ("received", "verified", "discovered") %} ·
+    <form method="post" action="/requests/{{ req.id }}/type" style="display:inline">
+      <button style="background:none;border:0;padding:0;color:#0969da;cursor:pointer;font-size:14px" name="request_type"
+              value="{{ 'access' if req.request_type == 'erasure' else 'erasure' }}">{{ "Change to a look-up" if req.request_type == "erasure" else "Change to erase" }}</button>
+    </form>{% endif %}
+  </div>
 
   {% if req.request_type == "unclear" %}
   <form method="post" action="/requests/{{ req.id }}/type" class="row">
-    <span>The email doesn't say clearly. Set type:</span>
-    <button class="btn" name="request_type" value="access">Access</button>
-    <button class="btn" name="request_type" value="erasure">Erasure</button>
+    <span>The email does not say what they want.</span>
+    <button class="btn" name="request_type" value="access">Find</button>
+    <button class="btn red" name="request_type" value="erasure">Erase</button>
   </form>
-  {% else %}
-  <div class="row" style="gap:12px; flex-wrap:wrap; align-items:center">
-    <form method="post" action="/requests/{{ req.id }}/discover" onsubmit="this.querySelector('button').textContent='Searching all stores…'; this.querySelector('button').disabled=true; return true;">
-      <button class="btn">{{ "Search again" if searched else "Search all stores" }}</button>
-    </form>
-    {% if req.request_type == "access" and req.status in ("received", "verified", "discovered") %}
-    <form method="post" action="/requests/{{ req.id }}/type">
-      <button class="btn" style="background:#cf222e" name="request_type" value="erasure" title="Switches to an erasure request and searches again: nothing is deleted until someone approves">Erase this person's data…</button>
-    </form>
-    {% elif req.request_type == "erasure" and req.status in ("received", "verified", "discovered") %}
-    <form method="post" action="/requests/{{ req.id }}/type">
-      <button class="btn" name="request_type" value="access" title="Switches to a look-up: the data is only shown to the person">Just show what we hold (look-up)</button>
-    </form>
-    {% endif %}
-  </div>
-  {% if not searched and req.status in ("received", "verified") %}
-  <p style="background:#fff8c5; border:1px solid #d4a72c; border-radius:6px; padding:8px 12px; margin-top:8px"><b>Not searched yet.</b>
-    Click <b>Search all stores</b>: it only reads, and needs no identity check.</p>
-  {% endif %}
-  {% if req.status in ("received", "verified", "discovered") %}
-  {% if verified %}
-  <p class="muted" style="margin:8px 0 0">✓ Identity checked by {{ verified.by }} on {{ verified.at }}{% if verified.method %}: {{ verified.method }}{% endif %}.</p>
-  {% elif not (req.request_type == "erasure" and req.status == "discovered") %}
-  <form method="post" action="/requests/{{ req.id }}/verify" class="row" style="margin-top:8px">
-    <label style="margin:0">Identity not checked yet. Needed before anything is held, deleted or handed over, never for searching. How was it checked?</label>
-    <input name="method" placeholder="Replied from the same address / OTP sent">
-    <button class="btn">Mark identity checked</button>
-  </form>
-  {% endif %}
-  {% endif %}
-  {% endif %}
 
-  {% if req.status == "approved" %}
-  <form method="post" action="/requests/{{ req.id }}/erase" class="row">
-    <span>Step 4. Approved by <b>{{ req.approved_by }}</b> (plan {{ req.approved_hash }}). Erase now: searches again first and stops if anything changed.</span><button class="btn">{{ erase_label }}</button><br><span class="muted">{{ stores_note }}</span>
+  {% elif not searched and req.status in ("received", "verified") %}
+  <p class="note"><b>Not searched yet.</b> Searching only reads, and needs no identity check.</p>
+  <form method="post" action="/requests/{{ req.id }}/discover" onsubmit="var b=this.querySelector('button'); b.textContent='Searching every store…'; b.disabled=true;">
+    <button class="btn">Search all stores</button>
   </form>
+
+  {% else %}
+  <p style="font-size:18px; margin:0 0 6px">
+    {% if not items %}Search finished. <b>Nothing found</b> in the connected stores{% if guard.gaps %}, but part of a store could not be searched{% endif %}.
+    {% else %}Found <b>{{ strong|length }} record{{ "" if strong|length == 1 else "s" }}</b> in {{ plan.stores }}{% if possible %}, plus {{ possible|length }} possible{% endif %}.{% endif %}
+  </p>
+  {% if items and req.request_type == "erasure" and req.status in ("discovered", "approved") %}
+  <p style="font-size:18px; margin:0 0 6px">Plan: {{ plan.text }}.</p>
+  {% elif req.request_type == "access" and items %}
+  <p style="margin:0 0 6px">They are shown to the person in the report. Nothing is held, changed or deleted.</p>
   {% endif %}
   {% if req.status in ("erased", "closed") and req.request_type == "erasure" %}
-  {% set r_held = items|selectattr("result", "equalto", "held")|list %}
-  {% set r_del = items|selectattr("result", "equalto", "deleted")|list %}
-  {% set r_red = items|selectattr("result", "equalto", "redacted")|list %}
-  <p style="background:#dafbe1; border:1px solid #4ac26b; border-radius:6px; padding:8px 12px; margin:10px 0 0"><b>What happened:</b>
-    {{ r_held|length }} record{{ "" if r_held|length == 1 else "s" }} <b>held, not deleted yet</b>{% if r_held %} (still in their systems, locked and restricted, and still visible to a search of those systems; deleted automatically between {{ (r_held|map(attribute="hold_until")|select|sort|first)|nicedate }} and {{ (r_held|map(attribute="hold_until")|select|sort|last)|nicedate }}){% endif %},
-    {{ r_del|length }} deleted now, {{ r_red|length }} with the person's email and phone cut out. Why held: DPDP Rule 8(3) says to keep the data for a year after last processing.</p>
+  <p class="ok" style="margin:8px 0 0"><b>Done:</b> {{ done.text }}</p>
   {% endif %}
-  {% if req.status == "erased" or (req.status == "discovered" and req.request_type == "access" and verified) %}
-  <form method="post" action="/requests/{{ req.id }}/close" class="row" style="margin-top:12px">
-    <span>Last step{% if req.request_type == "access" %}: the person has been given the list in the report{% endif %}.</span><button class="btn">Close request</button>
-  </form>
+  <p class="muted" style="margin:6px 0 0">Searched every store: {% for st in per_store %}{{ st.name|store }} {{ st.found }}{{ " · " if not loop.last }}{% endfor %}</p>
+  {% if cannot_see %}
+  <details style="margin-top:4px"><summary class="muted">This search cannot see {{ cannot_see|length }} thing{{ "" if cannot_see|length == 1 else "s" }}.</summary>
+    <ul style="margin:4px 0 0 18px; padding:0" class="muted">{% for n in cannot_see %}<li>{{ n }}</li>{% endfor %}</ul></details>
+  {% endif %}
+  {% if guard.gaps and not reviewing %}
+  <div class="error" style="margin-top:10px"><b>The search had gaps:</b><ul style="margin:4px 0 0 18px; padding:0">{% for g in guard.gaps %}<li>{{ g }}</li>{% endfor %}</ul></div>
+  {% endif %}
+
+  {# the one next step #}
+  <div style="margin-top:16px">
+  {% if reviewing %}
+    <a class="btn" href="#approval">Review and approve below</a>
+  {% elif req.status == "approved" %}
+    <form method="post" action="/requests/{{ req.id }}/erase" class="row">
+      <span>Approved by <b>{{ req.approved_by }}</b>. It searches again first and stops if anything changed.</span>
+      <button class="btn red">{{ erase_label }}</button>
+    </form>
+  {% elif req.status == "erased" %}
+    <form method="post" action="/requests/{{ req.id }}/close"><button class="btn">Close request</button></form>
   {% elif req.status == "discovered" and req.request_type == "access" %}
-  <p class="muted" style="margin-top:12px">To hand over what we hold and close this look-up, record the identity check above first.</p>
+    {% if verified %}
+    <form method="post" action="/requests/{{ req.id }}/close" class="row">
+      <span>Send them the report, then:</span><button class="btn">Close request</button></form>
+    {% else %}
+    <form method="post" action="/requests/{{ req.id }}/verify">
+      <label style="margin-top:0">Identity not checked yet. How do you know this is the person?</label>
+      <div class="row"><input name="method" placeholder="e.g. replied from the same address" required>
+      <button class="btn">Mark identity checked</button></div>
+      <p class="muted" style="margin:4px 0 0">Needed before the report is handed over.</p>
+    </form>
+    {% endif %}
+  {% elif req.status in ("discovered",) and not items %}
+    <form method="post" action="/requests/{{ req.id }}/discover"><button class="btn quiet">Search again</button></form>
+  {% endif %}
+  </div>
+  {% if verified %}<p class="muted" style="margin:10px 0 0">✓ Identity checked by {{ verified.by }} on {{ verified.at }}{% if verified.method %}: {{ verified.method }}{% endif %}.</p>{% endif %}
   {% endif %}
 </div>
-{% macro plan_text(i) -%}
-  {%- if i.action == "show" -%}SHOWN to the person in the access report. Nothing is held, changed or deleted.
-  {%- elif i.action == "hold" -%}
-    {%- if i.hold_until and i.hold_until <= today_iso() -%}HELD only until <b>today</b>: its year (from its own date{% if i.record_date %}, {{ i.record_date|nicedate }}{% endif %}) is already up, so the timer deletes it as soon as it runs.
-    {%- else -%}HELD until <b>{{ i.hold_until|nicedate }}</b>: one year after this record's own date{% if i.record_date %} ({{ i.record_date|nicedate }}){% endif %}, {{ i.retention_class }}.
-      {%- if i.lockable %} Locked and restricted, deleted automatically then. <b>Not deleted today.</b>
-      {%- else %} <b>It cannot be locked in {{ i.store }}</b>: it stays there as it is, still visible, until then, and is deleted automatically then. <b>Not deleted today.</b>{% endif -%}
-    {%- endif -%}
-  {%- elif i.action == "redact" -%}Person's email and phone cut out now; the record stays
-  {%- else -%}DELETED now{%- endif -%}
-{%- endmacro %}
+
+{# ---------- the records ---------- #}
+{% if items %}
 <div class="card">
-  <h3>{% if not searched and req.status in ("received", "verified") %}What we found: not searched yet{% else %}What we found ({{ items|length }}){% endif %}</h3>
-  {% if searched %}<p style="margin:0 0 8px">Searched every store:
-    {% for st in per_store %}<span class="tag {{ 'c-v' if st.found else 'c-u' }}" title="{{ st.label }}">{{ st.name }}: {{ st.found }}{% if st.possible %} ({{ st.possible }} possible, not ticked){% endif %}</span> {% endfor %}</p>{% endif %}
-  {% if guard.notes or (guard.gaps and not (req.status == "discovered" and req.request_type == "erasure")) %}
-  <div class="card" style="border-color:#d4a72c">
-    {% if guard.notes %}<b>What this search cannot see:</b><ul style="margin:4px 0 8px 16px; padding:0">{% for n in guard.notes %}<li>{{ n }}</li>{% endfor %}</ul>{% endif %}
-    {% if guard.gaps and not (req.status == "discovered" and req.request_type == "erasure") %}<b>The search had gaps:</b><ul style="margin:4px 0 0 16px; padding:0">{% for g in guard.gaps %}<li>{{ g }}</li>{% endfor %}</ul>{% endif %}
-  </div>
-  {% endif %}
-  {% if items %}
-  {% set reviewing = req.status == "discovered" and req.request_type == "erasure" %}
   {% if reviewing %}<form method="post" action="/requests/{{ req.id }}/approve">{% endif %}
+  <h2>Records ({{ strong|length }})</h2>
+  {% if strong %}
   <table>
-    <tr>{% if reviewing %}<th>Act?</th>{% endif %}<th>Store</th><th>Record</th><th>Where</th><th>Matched on</th><th>What will happen</th><th>Result</th></tr>
-    {% for i in items %}
-    <tr>{% if reviewing %}<td><input type="checkbox" class="act" name="include" value="{{ i.id }}" data-action="{{ i.action }}" data-low="{{ 1 if i.confidence == 'low' else 0 }}" data-until="{{ i.hold_until or '' }}" style="width:auto" {{ "checked" if i.include_item else "" }}></td>{% endif %}
-        <td>{{ i.store }}</td><td>{{ i.record_type }}<br><span class="muted">{{ i.summary }}</span></td><td><code>{{ i.pointer }}</code></td>
-        <td>{{ i.matched_on }}{% if i.confidence == "low" %}<br><b>⚠ possible match: could be someone else. Not ticked.</b>{% endif %}
-          {% if i.score is not none %}<br><span class="muted">confidence {{ "%.2f"|format(i.score) }}</span>{% endif %}
-          {% if i.chain %}<details><summary>why is this here?</summary><ol style="margin:4px 0 0 16px; padding:0">
-            {% for h in i.chain %}<li>{{ h.text }} <span class="muted">({{ h.via }}, {{ "%.2f"|format(h.score) }})</span></li>{% endfor %}</ol></details>{% endif %}</td>
-        <td>{{ plan_text(i) }}</td>
-        <td>{{ "not touched (not ticked)" if not i.include_item and i.result == "skipped_by_reviewer" else (i.result or "") }}</td></tr>
-    {% endfor %}
+    <tr>{% if reviewing %}<th></th>{% endif %}<th>Record</th><th>Why it matched</th><th>{{ "What happened" if req.status in ("erased", "closed") else "What happens" }}</th></tr>
+    {{ rows(strong, reviewing) }}
   </table>
+  {% else %}<p class="muted">No strong matches.</p>{% endif %}
+  {% if possible %}
+  <details style="margin-top:12px"{% if possible|selectattr("include_item")|list %} open{% endif %}>
+    <summary><b>Possible matches ({{ possible|length }})</b> <span class="muted">could be someone else, so not ticked</span></summary>
+    <table>
+      <tr>{% if reviewing %}<th></th>{% endif %}<th>Record</th><th>Why it matched</th><th>{{ "What happened" if req.status in ("erased", "closed") else "What happens" }}</th></tr>
+      {{ rows(possible, reviewing) }}
+    </table>
+  </details>
+  {% endif %}
+
   {% if reviewing %}
   {% set n_hold = items|selectattr("include_item")|selectattr("action", "equalto", "hold")|list|length %}
   {% set n_del = items|selectattr("include_item")|selectattr("action", "equalto", "delete")|list|length %}
   {% set n_red = items|selectattr("include_item")|selectattr("action", "equalto", "redact")|list|length %}
-  <div style="border-top:1px solid #d0d7de; margin-top:12px; padding-top:10px" id="approval"
+  <div style="border-top:1px solid #d0d7de; margin-top:16px; padding-top:14px" id="approval"
        data-email="{{ req.email }}" data-limit="{{ guard.bulk_limit }}" data-weak="{{ 1 if guard.weak_identity else 0 }}">
     <p id="plan-summary" style="margin:0 0 8px"><b>If you go ahead:</b>
-      <span id="s-hold">{{ n_hold }}</span> held (locked and kept in the system <span id="s-until">{% if hold_dates|length > 1 %}between {{ hold_dates[0]|nicedate }} and {{ hold_dates[-1]|nicedate }}{% elif hold_dates %}until {{ hold_dates[0]|nicedate }}{% endif %}</span>, then deleted automatically),
-      <span id="s-del">{{ n_del }}</span> deleted now, <span id="s-red">{{ n_red }}</span> with the person's email and phone cut out now (the record stays).
-      <span id="s-skip">{{ items|length - n_hold - n_del - n_red }}</span> left untouched.
-      <b id="s-today">{% if n_del == 0 %}Nothing is deleted today: held records stay in their systems, locked and restricted, until their dates.{% endif %}</b>
-      Everything is searched again first; if anything changed, nothing is touched.</p>
+      <span id="s-hold">{{ n_hold }}</span> held <span id="s-until">{% if hold_dates|length > 1 %}between {{ hold_dates[0]|nicedate }} and {{ hold_dates[-1]|nicedate }}{% elif hold_dates %}until {{ hold_dates[0]|nicedate }}{% endif %}</span>,
+      <span id="s-del">{{ n_del }}</span> deleted, <span id="s-red">{{ n_red }}</span> with their email and phone cut out,
+      <span id="s-skip">{{ items|length - n_hold - n_del - n_red }}</span> left alone.
+      <b id="s-today">{% if n_del == 0 %}Nothing is deleted today.{% endif %}</b></p>
     {% if guard.weak_identity %}<p class="error"><b>Nothing matched the address the request came from.</b> Say below how you confirmed who is asking.</p>{% endif %}
-    {% if guard.gaps %}<div class="error"><b>The search has gaps:</b><ul>{% for g in guard.gaps %}<li>{{ g }}</li>{% endfor %}</ul>
-      <label><input type="checkbox" name="ack_gaps" value="1" style="width:auto"> I understand some records may not be listed and I will check by hand</label></div>{% endif %}
+    {% if guard.gaps %}<div class="error"><b>The search has gaps:</b><ul style="margin:4px 0 0 18px; padding:0">{% for g in guard.gaps %}<li>{{ g }}</li>{% endfor %}</ul>
+      <label><input type="checkbox" name="ack_gaps" value="1" style="width:auto"> I understand some records may be missing and I will check by hand</label></div>{% endif %}
     <div id="reason-block" style="display:{{ 'block' if guard.weak_identity else 'none' }}">
-      <label>How you confirmed it is the same person (an uncertain match is ticked)</label>
-      <input name="reason" placeholder="e.g. called the number on file, checked ID" autocomplete="off">
+      <label>A possible match is ticked: how did you confirm it is the same person?</label>
+      <input name="reason" placeholder="e.g. called the number on file" autocomplete="off">
     </div>
     <div id="second-block" style="display:none">
       <label>More than {{ guard.bulk_limit }} records: a second approver, a different person, must also sign</label>
-      <input name="second_approver" placeholder="a different person" autocomplete="off">
+      <input name="second_approver" placeholder="their name" autocomplete="off">
     </div>
-    {% if verified %}
-    <p class="muted" style="margin:8px 0 0">✓ Identity checked by {{ verified.by }} on {{ verified.at }}{% if verified.method %}: {{ verified.method }}{% endif %}.</p>
-    {% else %}
-    <div style="margin-top:8px">
-      <label style="margin:0 0 2px">Identity: how do you know this is the person? (needed before anything is held or deleted)</label>
-      <input name="identity_method" id="identity-method" value="{{ identity_suggestion }}" placeholder="e.g. replied from the same address, called back, checked ID" autocomplete="off">
-      {% if identity_suggestion %}<span class="muted">Suggested because every ticked record is an exact match. Edit it if you checked differently.</span>{% endif %}
+    <div class="row" style="gap:16px; align-items:flex-end; margin-top:10px">
+      {% if not verified %}
+      <div style="flex:1; min-width:260px">
+        <label style="margin:0 0 4px">How do you know this is the person?</label>
+        <input name="identity_method" id="identity-method" value="{{ identity_suggestion }}" placeholder="e.g. replied from the same address" autocomplete="off" style="width:100%; box-sizing:border-box">
+      </div>
+      {% endif %}
+      <div>
+        <label style="margin:0 0 4px">Your name</label>
+        <input name="approver" value="{{ remembered_approver }}" placeholder="not {{ operator }}" autocomplete="name" style="width:200px" required>
+      </div>
     </div>
-    {% endif %}
-    <div class="row" style="gap:12px; flex-wrap:wrap; align-items:center; margin-top:8px">
-      <label style="margin:0">Approving as</label>
-      <input name="approver" value="{{ remembered_approver }}" placeholder="your name (not {{ operator }})" autocomplete="name" style="max-width:200px" required>
-      <input type="hidden" id="confirm" value="">
-      <input type="hidden" name="then_erase" value="1">
+    {% if identity_suggestion and not verified %}<p class="muted" style="margin:4px 0 0">Filled in because every ticked record is an exact match. Change it if you checked another way.</p>{% endif %}
+    <input type="hidden" id="confirm" value="">
+    <input type="hidden" name="then_erase" value="1">
+    <div style="margin-top:14px">
       <button type="button" id="hold-btn" class="hold-btn" aria-describedby="hold-help">
         <svg class="ring" viewBox="0 0 36 36" aria-hidden="true"><circle cx="18" cy="18" r="15" class="ring-bg"/><circle cx="18" cy="18" r="15" class="ring-fg" id="ring-fg"/></svg>
         <span id="hold-label">Hold to approve</span>
       </button>
     </div>
-    <p id="hold-help" class="muted" style="margin:6px 0 0">Press and hold for 2 seconds (mouse, touch, or the Space / Enter key). Deletions cannot be undone; held records are deleted by the timer on their dates.
-      {{ guard.notice }}</p>
+    <p id="hold-help" class="muted" style="margin:6px 0 0">Press and hold for 2 seconds (mouse, touch, Space or Enter). Deleted records cannot be brought back.</p>
     <details style="margin-top:6px"><summary class="muted">Can't hold? Confirm with a checkbox instead</summary>
-      <label><input type="checkbox" id="alt-ok" style="width:auto"> Yes: carry out the plan above for the ticked records of {{ req.email }}</label>
-      <button type="submit" id="alt-go" class="btn" style="background:#cf222e" name="confirm" value="checkbox" disabled>Carry out the plan</button>
+      <label><input type="checkbox" id="alt-ok" style="width:auto"> Yes: carry out the plan for the ticked records of {{ req.email }}</label>
+      <button type="submit" id="alt-go" class="btn red" name="confirm" value="checkbox" disabled>Carry out the plan</button>
     </details>
   </div>
   <style>
-    .hold-btn{position:relative;display:inline-flex;align-items:center;gap:10px;background:#cf222e;color:#fff;border:0;border-radius:8px;padding:10px 16px;font-size:15px;font-weight:600;cursor:pointer;user-select:none;-webkit-user-select:none;touch-action:none}
+    .hold-btn{position:relative;display:inline-flex;align-items:center;gap:10px;background:#cf222e;color:#fff;border:0;border-radius:8px;padding:12px 20px;font-size:16px;font-weight:600;cursor:pointer;user-select:none;-webkit-user-select:none;touch-action:none}
     .hold-btn:focus-visible{outline:3px solid #0969da;outline-offset:2px}
     .hold-btn[disabled]{background:#8c959f;cursor:not-allowed}
     .hold-btn .ring{width:26px;height:26px;transform:rotate(-90deg)}
@@ -174,7 +204,7 @@
     var box = document.getElementById("approval"); if (!box) return;
     var form = box.closest("form"), acts = Array.prototype.slice.call(form.querySelectorAll("input.act"));
     var btn = document.getElementById("hold-btn"), ring = document.getElementById("ring-fg"), label = document.getElementById("hold-label");
-    var limit = parseInt(box.dataset.limit, 10), weak = box.dataset.weak === "1", email = box.dataset.email;
+    var limit = parseInt(box.dataset.limit, 10), weak = box.dataset.weak === "1";
     var altOk = document.getElementById("alt-ok"), altGo = document.getElementById("alt-go");
     var HOLD_MS = 2000, C = 94.25, raf = null, t0 = 0, done = false;
     var idm = document.getElementById("identity-method");
@@ -188,25 +218,22 @@
       document.getElementById("s-hold").textContent = n.hold; document.getElementById("s-del").textContent = n["delete"];
       document.getElementById("s-red").textContent = n.redact; document.getElementById("s-skip").textContent = acts.length - ticked;
       document.getElementById("s-until").textContent = range;
-      document.getElementById("s-today").textContent = n["delete"] !== 0 ? "" : n.hold
-        ? "Nothing is deleted today: held records stay in their systems, locked and restricted, until their dates."
-        : "Nothing is deleted: only the person's email and phone are cut out of the ticked records.";
+      document.getElementById("s-today").textContent = n["delete"] !== 0 ? "" : "Nothing is deleted today.";
       document.getElementById("reason-block").style.display = (weak || low) ? "block" : "none";
       document.getElementById("second-block").style.display = ticked > limit ? "block" : "none";
       var needId = idm && idm.value.trim() === "";
       var parts = [];
-      if (n.hold) parts.push(n.hold + " held " + range);
-      if (n["delete"]) parts.push(n["delete"] + " deleted now");
-      if (n.redact) parts.push(n.redact + " redacted now");
-      label.textContent = !ticked ? "Tick records first" : needId ? "Check identity first"
-        : (n["delete"] === 0 && n.redact === 0) ? "Hold to lock " + n.hold + " record" + (n.hold === 1 ? "" : "s") + " " + range + " (nothing deleted today)"
+      if (n.hold) parts.push("hold " + n.hold + " " + range);
+      if (n["delete"]) parts.push("delete " + n["delete"]);
+      if (n.redact) parts.push("cut them out of " + n.redact);
+      label.textContent = !ticked ? "Tick records first" : needId ? "Say how you checked identity first"
         : "Hold to approve: " + parts.join(", ");
       btn.disabled = !ticked || needId; if (altGo) altGo.disabled = !ticked || needId || !altOk.checked;
     }
     function stop() { if (raf) cancelAnimationFrame(raf); raf = null; if (!done) ring.style.strokeDashoffset = C; }
     function tick(now) {
       var p = Math.min(1, (now - t0) / HOLD_MS); ring.style.strokeDashoffset = C * (1 - p);
-      if (p >= 1) { done = true; raf = null; var c = document.getElementById("confirm"); c.name = "confirm"; c.value = "hold"; form.submit(); return; }
+      if (p >= 1) { done = true; raf = null; label.textContent = "Working…"; var c = document.getElementById("confirm"); c.name = "confirm"; c.value = "hold"; form.submit(); return; }
       raf = requestAnimationFrame(tick);
     }
     function start() { if (btn.disabled || raf || done) return; if (!form.reportValidity()) return; t0 = performance.now(); raf = requestAnimationFrame(tick); }
@@ -224,41 +251,57 @@
   </script>
   </form>
   {% endif %}
-  {% elif not searched and req.status in ("received", "verified") %}
-  <p class="muted">Not searched yet: nothing has been looked up, so this is not "no results".</p>
-  {% else %}
-  <p class="muted"><b>Search finished.</b> Nothing found in the connected stores{% if guard.gaps %}, but part of a store could not be searched (see above){% endif %}.</p>
-  {% endif %}
 </div>
+{% endif %}
+
 {% if tasks %}
 <div class="card">
-  <h3>Ad platforms: tracked manual tasks</h3>
-  <p class="muted">No connector to any ad account. Facets' ad audiences are company lists, so the usual answer is "Company lists
-  only" after a quick check; remove the person only if a contact-based list turns up. The request cannot be closed while a task is open.</p>
+  <h2>Ad platforms: tracked manual tasks</h2>
+  <p class="muted">There is no connection to any ad account, so a person checks each one. Facets' audiences are company lists, so the usual answer is
+    "Company lists only". The request cannot be closed while a task is open.</p>
   <table>
-    <tr><th>Task</th><th>On a source list?</th><th>What to do</th><th>Status</th></tr>
     {% for t in tasks %}
-    <tr><td><b>{{ t.title }}</b></td><td>{{ t.in_source or "" }}</td>
-        <td><ol style="margin:0 0 0 16px; padding:0">{% for s in t.steps %}<li>{{ s }}</li>{% endfor %}</ol></td>
-        <td>{% if t.status == "open" %}
+    <tr><td><b>{{ t.title }}</b>{% if t.in_source %}<br><span class="muted">On a source list: {{ t.in_source }}</span>{% endif %}
+          <ol style="margin:6px 0 0 18px; padding:0" class="muted">{% for s in t.steps %}<li>{{ s }}</li>{% endfor %}</ol></td>
+        <td style="width:46%">{% if t.status == "open" %}
           <form method="post" action="/requests/{{ req.id }}/tasks/{{ t.id }}">
-            <input name="done_by" placeholder="who did it" autocomplete="off">
-            <input name="note" placeholder="what was done (audiences, list duration); no emails" autocomplete="off">
-            <button class="btn" name="outcome" value="company_lists_only">Company lists only</button>
-            <button class="btn" name="outcome" value="done">Done (removed)</button>
-            <button class="btn" name="outcome" value="not_applicable">Not applicable</button>
+            <input name="done_by" placeholder="who did it" autocomplete="off" style="width:100%; box-sizing:border-box; margin-bottom:6px">
+            <input name="note" placeholder="what was done (no emails)" autocomplete="off" style="width:100%; box-sizing:border-box; margin-bottom:6px">
+            <div class="row"><button class="btn small" name="outcome" value="company_lists_only">Company lists only</button>
+            <button class="btn small quiet" name="outcome" value="done">Removed</button>
+            <button class="btn small quiet" name="outcome" value="not_applicable">Not applicable</button></div>
           </form>
-        {% else %}<b>{{ t.status.replace("_", " ") }}</b> by {{ t.done_by }} on {{ (t.done_at or "")[:10] }}<br><span class="muted">{{ t.note or "" }}</span>{% endif %}</td></tr>
+        {% else %}<span class="chip done">{{ t.status.replace("_", " ") }}</span> by {{ t.done_by }} on {{ (t.done_at or "")|nicedate }}<br><span class="muted">{{ t.note or "" }}</span>{% endif %}</td></tr>
     {% endfor %}
   </table>
 </div>
 {% endif %}
-<p><a href="/requests/{{ req.id }}/report">Open report (print or save as PDF)</a></p>
-<div class="card">
+
+{# ---------- everything else, for anyone who needs it ---------- #}
+<details class="card">
+  <summary><b>Details</b> <span class="muted">record IDs, match scores, retention classes, audit log</span></summary>
+  <p class="muted" style="margin:10px 0 0">Received {{ req.received_at|nicedate }} by {{ req.channel }}{% if req.subject %} · Subject: {{ req.subject }}{% endif %} · Status: {{ req.status }}
+    {% if req.approved_hash %} · Plan fingerprint {{ req.approved_hash }}{% endif %} · Stores: {{ stores_note }}</p>
+  <p class="muted" style="margin:4px 0 0">{{ guard.notice }}</p>
+  {% if items %}
+  <h3>Records</h3>
+  <table>
+    <tr><th>ID</th><th>Matched on</th><th>Score</th><th>Retention class</th><th>Result</th></tr>
+    {% for i in items %}
+    <tr><td><code>{{ i.pointer }}</code></td>
+      <td>{{ i.matched_on }}{% if i.chain %}<details><summary>why is this here?</summary><ol style="margin:4px 0 0 16px; padding:0">
+          {% for h in i.chain %}<li>{{ h.text }} <span class="muted">({{ h.via }}, {{ "%.2f"|format(h.score) }})</span></li>{% endfor %}</ol></details>{% endif %}</td>
+      <td>{{ "%.2f"|format(i.score) if i.score is not none else i.confidence }}</td>
+      <td>{{ i.retention_class or "" }}{% if i.hold_until %}<br><span class="muted">until {{ i.hold_until }}</span>{% endif %}</td>
+      <td>{{ i.result or "" }}</td></tr>
+    {% endfor %}
+  </table>
+  {% endif %}
   <h3>Audit log</h3>
   <table>
     <tr><th>When (UTC)</th><th>Who</th><th>Action</th><th>Detail</th></tr>
-    {% for e in events %}<tr><td>{{ e.at }}</td><td>{{ e.actor }}</td><td>{{ e.action }}</td><td><code>{{ e.detail or "" }}</code></td></tr>{% endfor %}
+    {% for e in events %}<tr><td>{{ e.at[:19].replace("T", " ") }}</td><td>{{ e.actor }}</td><td>{{ e.action }}</td><td><code>{{ e.detail or "" }}</code></td></tr>{% endfor %}
   </table>
-</div>
+  <p><a href="/requests/{{ req.id }}/report.md">Download the report as Markdown</a></p>
+</details>
 {% endblock %}

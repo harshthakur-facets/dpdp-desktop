@@ -18,32 +18,34 @@ Open http://127.0.0.1:8000 and leave Terminal open while you use it. Stop it wit
 
 ## Try the full flow (all mock, nothing real is touched)
 
-1. **Find a person** (the box at the top of the home page): type `asha.rao@example.com` and click **Search all stores**. One
-   click creates the request and searches every connected store at once, then shows the results: 4 HubSpot records
-   (contact, call, linked note, and a company note that mentions her), 8 Praxis records (sessions, a file, memory,
-   feedback, account, membership, and a gateway audit row), 4 Smartlead records (lead and emails) and 4 ClickUp records
-   (comments, an assignment, a mention), with a count per store, weaker "possible" matches left unticked, and a box
-   saying what the search cannot see. Searching only reads, so it needs no identity check. (A request can also come from
-   **Check mailbox now**, which reads the sample emails in `mock_data/inbox`.)
-2. **Erase this person's data…** switches the look-up to an erasure request and searches again at once (the plan now says
-   HOLD, delete or redact per record). A look-up only shows the person what is held.
-3. **Mark identity checked**: say how you checked it is really her. This is needed before anything is held, deleted or
-   handed over (approving an erasure, closing a look-up), never for searching. It can be done before or after the search.
-4. **Hold to approve**: tick the records and read the plain summary above the button: how many will be **held** (locked
-   and kept in their system until a date, then deleted automatically: *not deleted today*), how many **deleted now**, how
-   many **redacted now** (the person's email and phone cut out, the record stays), and how many left untouched. The
-   button's own label says the same ("Hold to lock 15 records between 1 Jun 2027 and 21 Dec 2027 (nothing deleted today)").
-   Next to it is the one identity field ("how do you know this is the person?"; prefilled with a suggestion when every
-   ticked record is an exact match; the button reads "Check identity first" and stays off until it is filled, unless
-   identity was already recorded). Enter your name once (it is remembered for the day), then **press and hold the
-   red button for 2 seconds** (mouse, touch, or the Space or Enter key; releasing early cancels). Nothing is typed. If you
-   can't hold, "Confirm with a checkbox instead" does the same. You can't approve your own request.
-5. **Erase (mock)**: runs straight after the hold. It takes her records out of active use and keeps a restricted copy for 1 year from when each was last processed (DPDP Rule 8(3)), redacts her out of the shared company note, holds the audit row until 2027-06-01 with her email replaced by a keyed hash, searches again to prove she's gone, and adds a hashed suppression entry.
-6. **Close request**.
+The desk has three pages in the top bar: **Requests** (home), **Held** and **Settings**. Data map, Locked vault and Repo
+scans sit under **More**. The tag on the right says **MOCK DATA** or, when HubSpot is connected for real, **LIVE HubSpot,
+test account …**.
 
-**Reset mock HubSpot data** on the home page puts the fake data back.
+1. **Home** is one box. Type `asha.rao@example.com` and press **Find** (show what we hold, changes nothing) or **Erase**
+   (plan what to hold or delete). Either one searches every store once and opens the request. Below the box is the list
+   of open requests, each with a status chip: *not searched*, *needs review*, *ready to send*, *needs a person*,
+   *approved*, *held, to close*, *done*. Finished requests fold away under **Finished**.
+2. **The request page** opens with a summary: "Found 20 records in 4 stores. Plan: hold 15 between 1 Jun 2027 and
+   21 Dec 2027, cut them out of 5. Nothing is deleted today." and the one next step. Records the person cannot be locked
+   out of in their store say so ("It cannot be locked in HubSpot, so it stays visible there until then").
+3. **Records** has three columns: Record, Why it matched, What happens (each hold says its date and why: a year after the
+   record's own date, DPDP Rule 8(3)). Strong matches are ticked. Weaker ones are folded under **Possible matches**,
+   unticked. "What this search cannot see" is one line you can open.
+4. **Approve** under the table: the identity field (filled in when every ticked record is an exact match), your name
+   (remembered for the day), then **press and hold the red button for 2 seconds** (mouse, touch, Space or Enter; releasing
+   early cancels; "Confirm with a checkbox instead" does the same). Extra fields appear only when needed: the second
+   approver above 50 records, and "how did you confirm it" only when a possible match is ticked. You can't approve your
+   own request. The erase runs straight after: it searches again first and stops if anything changed.
+5. **Close request** when the summary says Done.
 
-**Repo scans** in the top bar runs three read-only scanners over the local repo copies on your Desktop:
+Record IDs, match scores, retention classes, the reasons a linked record was found, and the full audit log are under
+**Details** at the bottom of the request page. **Report** at the top prints or saves as PDF.
+
+**Settings** lists the connected stores and whether each is mock or live, checks the mailbox, shows the approval rules,
+and resets the mock data (never a live store).
+
+**Repo scans** (under More) runs three read-only scanners over the local repo copies on your Desktop:
 personal data fields and Mongo collections (the data map), third-party vendors and key names (sub-processor list),
 and TTL and retention settings compared with the 1-year log rule. Change which folders it reads with
 `ERASURE_DESK_REPOS="path1:path2" uvicorn app.main:app --reload`.
@@ -73,7 +75,7 @@ Limit who can approve: `ERASURE_DESK_APPROVERS="priya,ravi"`. To replay the demo
 **Before any real use:** the retention periods in `app/retention_policy.py` are a technical summary and must be confirmed by counsel;
 the tool has no sign-in yet, so the approver is whoever types a name; real Praxis erase stays off until `ERASURE_DESK_ALLOW_REAL_ERASE=1`.
 
-Run the tests: `pytest -q` (44 tests).
+Run the tests: `pytest -q` (179 pass; the 8 in `tests/test_autopilot.py` predate this and still look for an old mailbox setting).
 
 ## Optional upgrades
 

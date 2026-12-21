@@ -1,52 +1,52 @@
 {% extends "base.html" %}
 {% block content %}
-<div class="card" style="border-color:#0969da">
-  <h2 style="margin-top:0">Find a person</h2>
-  <form method="post" action="/requests" class="row" onsubmit="var b=this.querySelector('button'); b.textContent='Searching all stores…'; b.disabled=true;">
-    <input name="email" type="email" required autofocus placeholder="email address, for example asha.rao@example.com" style="flex:1; min-width:260px">
-    <input type="hidden" name="request_type" value="access"><input type="hidden" name="channel" value="dashboard">
-    <button class="btn" type="submit">Search all stores</button>
+<div class="card" style="border-color:#0969da; padding:24px">
+  <h1>Find a person</h1>
+  <form method="post" action="/requests" class="row" style="margin-top:12px"
+        onsubmit="this.querySelectorAll('button').forEach(function(b){b.disabled=true}); var s=document.getElementById('searching'); s.style.display='block';">
+    <input name="email" type="email" required autofocus aria-label="Email address of the person"
+           placeholder="their email address" style="flex:1; min-width:260px">
+    <input type="hidden" name="channel" value="dashboard">
+    <button class="btn" type="submit" name="request_type" value="access" title="Show what we hold on this person. Changes nothing.">Find</button>
+    <button class="btn red" type="submit" name="request_type" value="erasure" title="Search, then plan what to hold or delete. Nothing happens until someone approves.">Erase</button>
   </form>
-  <p class="muted" style="margin:6px 0 0">One click: it searches every connected store at once and shows the results. Searching only reads. Identity is checked later, before anything is held, deleted or handed over.</p>
+  <p id="searching" class="muted" style="display:none; margin:8px 0 0">Searching every store…</p>
+  <p class="muted" style="margin:8px 0 0">Both search every store once. Nothing is changed until a person approves.</p>
 </div>
+
 <div class="card">
-  <div class="row">
-    <form method="post" action="/mailbox/poll"><button class="btn" type="submit">Check DPO mailbox now</button></form>
-    <span class="muted">Reading: {{ source }}</span>
+  <div class="row" style="justify-content:space-between">
+    <h2 style="margin:0">Open requests</h2>
+    <form method="post" action="/mailbox/poll"><button class="btn quiet small" type="submit">Check mailbox</button></form>
   </div>
-  {% if polled %}<p>Last check: {{ polled }}</p>{% endif %}
-</div>
-{% if attention %}
-<div class="card" style="border-color:#d4a72c">
-  <h2>Needs a person ({{ attention|length }})</h2>
-  <table>
-    {% for r in attention %}<tr><td><a href="/requests/{{ r.id }}">#{{ r.id }}</a></td><td>{{ r.email }}</td><td>{{ r.needs_attention }}</td></tr>{% endfor %}
-  </table>
-</div>
-{% endif %}
-<div class="card">
-  <h2>Requests</h2>
-  {% if requests %}
-  <table>
-    <tr><th>#</th><th>Email</th><th>Type</th><th>Channel</th><th>Status</th><th>Found</th><th>Days left</th><th></th></tr>
-    {% for r in requests %}
+  {% if polled %}<p class="muted" style="margin:6px 0 0">Mailbox checked: {{ polled }}.</p>{% endif %}
+  {% if open_requests %}
+  <table style="margin-top:8px">
+    {% for r in open_requests %}
     <tr>
-      <td><a href="/requests/{{ r.id }}">{{ r.id }}</a></td>
-      <td>{{ r.email }}</td><td>{{ r.request_type }}</td><td>{{ r.channel }}</td>
-      <td>{{ r.status }}</td><td>{{ r.found }}</td>
-      <td>{{ "done" if r.status == "closed" else days_left(r.due_at) }}</td>
-      <td>{{ "needs a person" if r.needs_attention and r.status != "closed" else "" }}</td>
+      <td><a href="/requests/{{ r.id }}">{{ r.email }}</a>
+        {% if r.needs_attention %}<br><span class="muted">{{ r.needs_attention }}</span>{% endif %}</td>
+      <td>{{ "Erase" if r.request_type == "erasure" else ("Find" if r.request_type == "access" else "Unclear") }}</td>
+      <td><span class="chip {{ r.chip[0] }}">{{ r.chip[1] }}</span></td>
+      <td class="muted">{{ days_left(r.due_at) }} days left</td>
     </tr>
     {% endfor %}
   </table>
   {% else %}
-  <p class="muted">No requests yet. <a href="/requests/new">Create one</a>, or press "Check mailbox now" to read the DPO mailbox.</p>
+  <p class="muted" style="margin-top:8px">No open requests. Type an email above to start one, or check the mailbox.</p>
   {% endif %}
 </div>
-<div class="card">
-  <h3>Connected stores</h3>
-  <ul>{% for c, m in connectors %}<li>{{ c.name }}: <b{% if m.live %} style="color:#cf222e"{% endif %}>{{ m.label }}</b> <span class="muted">({{ m.erase }})</span></li>{% endfor %}</ul>
-  <p class="muted">Suppression list: {{ suppressed }} hashed entries.</p>
-  <form method="post" action="/demo/reset"><button class="btn" type="submit">Reset mock data (does not touch a live HubSpot)</button></form>
-</div>
+
+{% if done_requests %}
+<details class="card">
+  <summary><b>Finished ({{ done_requests|length }})</b></summary>
+  <table style="margin-top:8px">
+    {% for r in done_requests %}
+    <tr><td><a href="/requests/{{ r.id }}">{{ r.email }}</a></td>
+      <td>{{ "Erase" if r.request_type == "erasure" else "Find" }}</td>
+      <td><span class="chip {{ r.chip[0] }}">{{ r.chip[1] }}</span></td></tr>
+    {% endfor %}
+  </table>
+</details>
+{% endif %}
 {% endblock %}

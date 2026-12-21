@@ -291,8 +291,9 @@ def test_pages_say_live_hubspot_not_mock(monkeypatch, tmp_path, client):
     monkeypatch.delenv("HUBSPOT_BASE_URL")
     assert mode_label(HubSpotMockConnector())["label"] == "mock"
     monkeypatch.setattr("app.main.ALL_CONNECTORS", [live])
-    page = client.get("/").text
-    assert "LIVE HubSpot, test account 248463046" in page and "(mock" not in page.split("Connected stores")[1].split("Suppression")[0]
-    assert "test account 248463046 only" in page
+    assert 'class="tag live">LIVE HubSpot, test account 248463046<' in client.get("/").text   # the top bar, not "MOCK DATA"
+    page = client.get("/settings").text
+    assert "LIVE HubSpot, test account 248463046" in page and "(mock" not in page.split("Connected stores")[1].split("Mailbox")[0]
+    assert "test account 248463046 only" in page and "MOCK DATA" not in page and "Reset mock data" not in page
     dm = client.get("/data-map").text
     assert "hubspot (LIVE HubSpot, test account 248463046)" in dm

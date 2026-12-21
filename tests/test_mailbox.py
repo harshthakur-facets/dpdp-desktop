@@ -94,7 +94,7 @@ def test_pages_render(client):
     fresh()
     client.post("/mailbox/poll")
     home = client.get("/").text
-    assert "Needs a person (6)" in home
+    assert home.count("needs a person</span>") == 6
     rid = db.connect().execute("SELECT id FROM requests WHERE email = 'asha.rao@example.com'").fetchone()[0]
     rep = client.get(f"/requests/{rid}/report").text
     assert "processing_log" in rep

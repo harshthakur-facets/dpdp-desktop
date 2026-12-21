@@ -44,6 +44,88 @@ def _nicedate(value) -> str:
 templates.env.filters["nicedate"] = _nicedate
 templates.env.globals["today_iso"] = lambda: __import__("datetime").date.today().isoformat()
 
+WHY = {"email": "Their email address", "email_variant": "A close spelling of their email",
+       "secondary_email": "Their other email address", "phone": "Their phone number",
+       "association": "Linked to one of their records", "text": "Their email is in the text",
+       "text_variant": "A close spelling of their email is in the text", "name_text": "Their name is in the text",
+       "phone_text": "Their phone number is in the text"}
+STORE_NAMES = {"hubspot": "HubSpot", "clickup": "ClickUp", "smartlead": "Smartlead", "praxis": "Praxis"}
+templates.env.filters["store"] = lambda n: STORE_NAMES.get(n, (n or "").capitalize())
+templates.env.filters["why"] = lambda m: WHY.get(m or "", (m or "").replace("_", " ").capitalize())
+
+
+def _mode_tag() -> dict:
+    """The tag in the top bar: says LIVE (and which account) when any store is real, MOCK DATA otherwise."""
+    live = [mode_label(c)["label"] for c in ALL_CONNECTORS if mode_label(c)["live"]]
+    if live:
+        return {"live": True, "text": " · ".join(live)}
+    return {"live": False, "text": "MOCK DATA · NO REAL SYSTEMS"}
+
+
+templates.env.globals["mode_tag"] = _mode_tag
+
+
+def _chip(r, held: int) -> tuple[str, str]:
+    """A request's status in two words, for the home page: (css class, text)."""
+    st = r["status"]
+    if st == "closed":
+        return ("held", f"done, {held} held") if held else ("done", "done")
+    if r["needs_attention"]:
+        return ("person", "needs a person")
+    if r["request_type"] == "unclear":
+        return ("person", "type unclear")
+    if st in ("received", "verified"):
+        return ("wait", "not searched")
+    if st == "discovered":
+        return ("review", "needs review" if r["request_type"] == "erasure" else "ready to send")
+    if st == "approved":
+        return ("review", "approved")
+    if st == "erased":
+        return ("held", f"{held} held, to close") if held else ("done", "erased, to close")
+    return ("wait", st)
+
+
+def _plan(items) -> dict:
+    """The one-line plan for the summary card, from the ticked records."""
+    ticked = [i for i in items if i["include_item"]]
+    hold = [i for i in ticked if i["action"] == "hold"]
+    dates = sorted({i["hold_until"] for i in hold if i["hold_until"]})
+    parts = []
+    if hold:
+        when = (f"until {_nicedate(dates[0])}" if len(dates) == 1 else
+                f"between {_nicedate(dates[0])} and {_nicedate(dates[-1])}" if dates else "")
+        parts.append(f"hold {len(hold)} {when}".strip())
+        stuck = sorted({i["store"] for i in hold if not i["lockable"]})
+        if stuck:
+            n = sum(1 for i in hold if not i["lockable"])
+            parts[-1] += f" ({n} cannot be locked in {', '.join(STORE_NAMES.get(x, x) for x in stuck)}, so they stay visible until then)"
+    red = sum(1 for i in ticked if i["action"] == "redact")
+    dele = sum(1 for i in ticked if i["action"] == "delete")
+    if red:
+        parts.append(f"cut them out of {red}")
+    if dele:
+        parts.append(f"delete {dele}")
+    if not parts:
+        text = "nothing is ticked, so nothing will change"
+    else:
+        text = ", ".join(parts) + (". Nothing is deleted today" if not dele else "")
+    stores = sorted({STORE_NAMES.get(i["store"], i["store"]) for i in items if i["confidence"] != "low"}) or \
+        sorted({STORE_NAMES.get(i["store"], i["store"]) for i in items})
+    return {"text": text, "stores": f"{len(stores)} store{'' if len(stores) == 1 else 's'} ({', '.join(stores)})"}
+
+
+def _done(items) -> dict:
+    held = [i for i in items if i["result"] == "held" or (i["result"] == "manual_task" and i["action"] == "hold")]
+    dates = sorted({i["hold_until"] for i in held if i["hold_until"]})
+    n = lambda r: sum(1 for i in items if i["result"] in r)
+    bits = [f"{len(held)} held" + (f" until {_nicedate(dates[0])}" if len(dates) == 1 else
+                                   f" between {_nicedate(dates[0])} and {_nicedate(dates[-1])}" if dates else "")
+            + " (still in their systems, deleted automatically then)" if held else "",
+            f"{n(('deleted', 'already_gone'))} deleted" if n(("deleted", "already_gone")) else "",
+            f"{n(('redacted',))} with their email and phone cut out" if n(("redacted",)) else "",
+            f"{n(('skipped_by_reviewer',))} not touched" if n(("skipped_by_reviewer",)) else ""]
+    return {"text": ", ".join(b for b in bits if b) + "." if any(bits) else "nothing needed changing."}
+
 # Automatic mailbox polling: set ERASURE_DESK_POLL_SECONDS=60 to check the DPO mailbox every minute.
 def _poll_loop(seconds: int):
     while True:
@@ -100,11 +182,23 @@ def index(request: Request):
             "SELECT r.*, (SELECT COUNT(*) FROM manifest_items m WHERE m.request_id = r.id) AS found "
             "FROM requests r ORDER BY r.id DESC"
         ).fetchall()
-        suppressed = conn.execute("SELECT COUNT(*) FROM suppression").fetchone()[0]
+        held = dict(conn.execute("SELECT request_id, COUNT(*) FROM holds GROUP BY request_id").fetchall())
+    rows = [{**dict(r), "chip": _chip(r, held.get(r["id"], 0))} for r in rows]
     return templates.TemplateResponse(request, "index.html", {
-        "requests": rows, "connectors": [(c, mode_label(c)) for c in ALL_CONNECTORS], "suppressed": suppressed,
-        "attention": [r for r in rows if r["needs_attention"] and r["status"] != "closed"],
-        "source": mailbox.get_source().label, "polled": request.query_params.get("polled")})
+        "open_requests": [r for r in rows if r["status"] != "closed"],
+        "done_requests": [r for r in rows if r["status"] == "closed"][:20],
+        "polled": request.query_params.get("polled")})
+
+
+@app.get("/settings", response_class=HTMLResponse)
+def settings_page(request: Request):
+    with db.connect() as conn:
+        suppressed = conn.execute("SELECT COUNT(*) FROM suppression").fetchone()[0]
+    labels = [(c, mode_label(c)) for c in ALL_CONNECTORS]
+    return templates.TemplateResponse(request, "settings.html", {
+        "connectors": labels, "any_mock": any(not m["live"] and hasattr(c, "reset") for c, m in labels),
+        "suppressed": suppressed, "source": mailbox.get_source().label, "operator": OPERATOR,
+        "bulk_limit": erasure.BULK_LIMIT})
 
 
 @app.get("/requests/new", response_class=HTMLResponse)
@@ -221,8 +315,12 @@ def request_detail(request: Request, rid: int, error: Optional[str] = None):
         except Exception:
             return True
     items = [{**dict(r), "chain": _chain(r), "lockable": _lockable(r)} for r in items]
+    reviewing = bool(items) and req["status"] == "discovered" and req["request_type"] == "erasure"
+    cannot_see = list(guard["notes"]) + [guard["notice"]] if searched else []
     return templates.TemplateResponse(request, "request.html", {
-        "req": req, "items": items, "events": events, "error": error, "operator": OPERATOR, "guard": guard, "tasks": tasks,
+        "req": req, "items": items, "reviewing": reviewing, "cannot_see": cannot_see,
+        "strong": [i for i in items if i["confidence"] != "low"], "possible": [i for i in items if i["confidence"] == "low"],
+        "plan": _plan(items), "done": _done(items), "events": events, "error": error, "operator": OPERATOR, "guard": guard, "tasks": tasks,
         "verified": verified, "searched": searched, "per_store": per_store,
         "remembered_approver": request.cookies.get("erasure_desk_approver", ""),
         "identity_suggestion": ("The requester's address matches every ticked record exactly" if exact_only else ""),
