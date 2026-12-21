@@ -30,6 +30,19 @@ from app.scanners import free_text, personal_data, retention, vendors
 templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
 templates.env.globals["days_left"] = db.days_left
 
+
+def _nicedate(value) -> str:
+    """2027-12-21 -> 21 Dec 2027 (anything that is not a date is returned as it is)."""
+    from datetime import date as _d
+    try:
+        d = _d.fromisoformat(str(value)[:10])
+        return f"{d.day} {d.strftime('%b %Y')}"
+    except ValueError:
+        return str(value or "")
+
+
+templates.env.filters["nicedate"] = _nicedate
+
 # Automatic mailbox polling: set ERASURE_DESK_POLL_SECONDS=60 to check the DPO mailbox every minute.
 def _poll_loop(seconds: int):
     while True:
@@ -185,6 +198,10 @@ def request_detail(request: Request, rid: int, error: Optional[str] = None):
         verified = ({"by": ve["actor"], "at": ve["at"][:16].replace("T", " "),
                      "method": (json.loads(ve["detail"]).get("method") if ve["detail"] else "")} if ve else None)
         searched = conn.execute("SELECT 1 FROM audit_events WHERE request_id = ? AND action = 'jump_ran' LIMIT 1", (rid,)).fetchone() is not None
+        ticked = [it for it in items if it["include_item"]]
+        exact_only = bool(ticked) and all(it["confidence"] != "low" and it["matched_on"] in ("email", "text", "association", "secondary_email")
+                                           for it in ticked)
+        hold_dates = sorted({it["hold_until"] for it in items if it["action"] == "hold" and it["hold_until"]})
         per_store = []
         counts = {}
         for it in items:
@@ -199,6 +216,8 @@ def request_detail(request: Request, rid: int, error: Optional[str] = None):
         "req": req, "items": items, "events": events, "error": error, "operator": OPERATOR, "guard": guard, "tasks": tasks,
         "verified": verified, "searched": searched, "per_store": per_store,
         "remembered_approver": request.cookies.get("erasure_desk_approver", ""),
+        "identity_suggestion": ("The requester's address matches every ticked record exactly" if exact_only else ""),
+        "hold_dates": hold_dates,
         "erase_label": "Erase" + ("" if any(mode_label(c)["live"] for c in ALL_CONNECTORS) else " (mock)"),
         "stores_note": "; ".join(f"{c.name}: {mode_label(c)['label']}" for c in ALL_CONNECTORS)})
 
@@ -286,6 +305,12 @@ async def approve(request: Request, rid: int):
             except ValueError:
                 return back(rid, "tick the records to act on and confirm how many")
         approver = str(form.get("approver", "")).strip()
+        method = str(form.get("identity_method", "")).strip()
+        if method and not erasure.is_verified(conn, rid) and approver:
+            try:   # the identity check sits next to the button: recorded as the approver's own, then approval goes on
+                erasure.verify_identity(conn, rid, approver.lower(), method)
+            except erasure.StepError:
+                pass   # the approval below reports whatever is still missing
         try:
             erasure.approve(conn, rid, approver, OPERATOR, typed, include, count, reason=str(form.get("reason", "")),
                             ack_gaps=bool(form.get("ack_gaps")), second_approver=str(form.get("second_approver", "")),

@@ -112,6 +112,20 @@ def guard_status(conn, rid: int) -> dict:
 def approve(conn, rid: int, approver: str, prepared_by: str, typed_email: str = "",
             include_ids: list[int] | None = None, confirm_count: int | None = None,
             reason: str = "", ack_gaps: bool = False, second_approver: str = "", confirmed_by: str = "typed") -> None:
+    """The final human click. A refused approval is written to the audit log too (who tried, and why it was refused)."""
+    try:
+        _approve(conn, rid, approver, prepared_by, typed_email, include_ids, confirm_count, reason, ack_gaps, second_approver,
+                 confirmed_by)
+    except StepError as e:
+        db.audit(conn, rid, (approver or "").strip().lower() or "unknown", "approval_refused",
+                 {"why": str(e)[:240], "confirmed_by": confirmed_by, "ticked": len(include_ids or [])})
+        conn.commit()
+        raise
+
+
+def _approve(conn, rid: int, approver: str, prepared_by: str, typed_email: str = "",
+             include_ids: list[int] | None = None, confirm_count: int | None = None,
+             reason: str = "", ack_gaps: bool = False, second_approver: str = "", confirmed_by: str = "typed") -> None:
     """The final human click. Nothing is deleted until this succeeds, and only the ticked records can ever be."""
     req = db.get_request(conn, rid)
     _require(req, "discovered")

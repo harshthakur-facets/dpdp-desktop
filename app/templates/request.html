@@ -44,7 +44,7 @@
   {% if req.status in ("received", "verified", "discovered") %}
   {% if verified %}
   <p class="muted" style="margin:8px 0 0">✓ Identity checked by {{ verified.by }} on {{ verified.at }}{% if verified.method %}: {{ verified.method }}{% endif %}.</p>
-  {% else %}
+  {% elif not (req.request_type == "erasure" and req.status == "discovered") %}
   <form method="post" action="/requests/{{ req.id }}/verify" class="row" style="margin-top:8px">
     <label style="margin:0">Identity not checked yet. Needed before anything is held, deleted or handed over, never for searching. How was it checked?</label>
     <input name="method" placeholder="Replied from the same address / OTP sent">
@@ -59,6 +59,14 @@
     <span>Step 4. Approved by <b>{{ req.approved_by }}</b> (plan {{ req.approved_hash }}). Erase now: searches again first and stops if anything changed.</span><button class="btn">{{ erase_label }}</button><br><span class="muted">{{ stores_note }}</span>
   </form>
   {% endif %}
+  {% if req.status in ("erased", "closed") and req.request_type == "erasure" %}
+  {% set r_held = items|selectattr("result", "equalto", "held")|list %}
+  {% set r_del = items|selectattr("result", "equalto", "deleted")|list %}
+  {% set r_red = items|selectattr("result", "equalto", "redacted")|list %}
+  <p style="background:#dafbe1; border:1px solid #4ac26b; border-radius:6px; padding:8px 12px; margin:10px 0 0"><b>What happened:</b>
+    {{ r_held|length }} record{{ "" if r_held|length == 1 else "s" }} <b>held, not deleted yet</b>{% if r_held %} (still in their systems, locked and restricted, and still visible to a search of those systems; deleted automatically between {{ (r_held|map(attribute="hold_until")|select|sort|first)|nicedate }} and {{ (r_held|map(attribute="hold_until")|select|sort|last)|nicedate }}){% endif %},
+    {{ r_del|length }} deleted now, {{ r_red|length }} with the person's email and phone cut out. Why held: DPDP Rule 8(3) says to keep the data for a year after last processing.</p>
+  {% endif %}
   {% if req.status == "erased" or (req.status == "discovered" and req.request_type == "access" and verified) %}
   <form method="post" action="/requests/{{ req.id }}/close" class="row" style="margin-top:12px">
     <span>Last step{% if req.request_type == "access" %}: the person has been given the list in the report{% endif %}.</span><button class="btn">Close request</button>
@@ -69,9 +77,9 @@
 </div>
 {% macro plan_text(i) -%}
   {%- if i.action == "show" -%}SHOWN to the person in the access report. Nothing is held, changed or deleted.
-  {%- elif i.action == "hold" -%}HOLD until <b>{{ i.hold_until }}</b> ({{ i.retention_class }}): locked down, then deleted by the timer
-  {%- elif i.action == "redact" -%}Remove the person from this shared record (record stays)
-  {%- else -%}DELETE{%- endif -%}
+  {%- elif i.action == "hold" -%}HELD until <b>{{ i.hold_until|nicedate }}</b>: locked and kept for the legal period ({{ i.retention_class }}), deleted automatically then. <b>Not deleted today.</b>
+  {%- elif i.action == "redact" -%}Person's email and phone cut out now; the record stays
+  {%- else -%}DELETED now{%- endif -%}
 {%- endmacro %}
 <div class="card">
   <h3>{% if not searched and req.status in ("received", "verified") %}What we found: not searched yet{% else %}What we found ({{ items|length }}){% endif %}</h3>
@@ -89,7 +97,7 @@
   <table>
     <tr>{% if reviewing %}<th>Act?</th>{% endif %}<th>Store</th><th>Record</th><th>Where</th><th>Matched on</th><th>What will happen</th><th>Result</th></tr>
     {% for i in items %}
-    <tr>{% if reviewing %}<td><input type="checkbox" class="act" name="include" value="{{ i.id }}" data-action="{{ i.action }}" data-low="{{ 1 if i.confidence == 'low' else 0 }}" style="width:auto" {{ "checked" if i.include_item else "" }}></td>{% endif %}
+    <tr>{% if reviewing %}<td><input type="checkbox" class="act" name="include" value="{{ i.id }}" data-action="{{ i.action }}" data-low="{{ 1 if i.confidence == 'low' else 0 }}" data-until="{{ i.hold_until or '' }}" style="width:auto" {{ "checked" if i.include_item else "" }}></td>{% endif %}
         <td>{{ i.store }}</td><td>{{ i.record_type }}<br><span class="muted">{{ i.summary }}</span></td><td><code>{{ i.pointer }}</code></td>
         <td>{{ i.matched_on }}{% if i.confidence == "low" %}<br><b>⚠ possible match: could be someone else. Not ticked.</b>{% endif %}
           {% if i.score is not none %}<br><span class="muted">confidence {{ "%.2f"|format(i.score) }}</span>{% endif %}
@@ -106,9 +114,11 @@
   <div style="border-top:1px solid #d0d7de; margin-top:12px; padding-top:10px" id="approval"
        data-email="{{ req.email }}" data-limit="{{ guard.bulk_limit }}" data-weak="{{ 1 if guard.weak_identity else 0 }}">
     <p id="plan-summary" style="margin:0 0 8px"><b>If you go ahead:</b>
-      <span id="s-hold">{{ n_hold }}</span> held (locked and kept for the legal period, then deleted automatically),
-      <span id="s-del">{{ n_del }}</span> deleted now, <span id="s-red">{{ n_red }}</span> with the person's email and phone cut out (the record stays).
-      <span id="s-skip">{{ items|length - n_hold - n_del - n_red }}</span> left untouched. Everything is searched again first; if anything changed, nothing is touched.</p>
+      <span id="s-hold">{{ n_hold }}</span> held (locked and kept in the system <span id="s-until">{% if hold_dates|length > 1 %}between {{ hold_dates[0]|nicedate }} and {{ hold_dates[-1]|nicedate }}{% elif hold_dates %}until {{ hold_dates[0]|nicedate }}{% endif %}</span>, then deleted automatically),
+      <span id="s-del">{{ n_del }}</span> deleted now, <span id="s-red">{{ n_red }}</span> with the person's email and phone cut out now (the record stays).
+      <span id="s-skip">{{ items|length - n_hold - n_del - n_red }}</span> left untouched.
+      <b id="s-today">{% if n_del == 0 %}Nothing is deleted today: held records stay in their systems, locked and restricted, until their dates.{% endif %}</b>
+      Everything is searched again first; if anything changed, nothing is touched.</p>
     {% if guard.weak_identity %}<p class="error"><b>Nothing matched the address the request came from.</b> Say below how you confirmed who is asking.</p>{% endif %}
     {% if guard.gaps %}<div class="error"><b>The search has gaps:</b><ul>{% for g in guard.gaps %}<li>{{ g }}</li>{% endfor %}</ul>
       <label><input type="checkbox" name="ack_gaps" value="1" style="width:auto"> I understand some records may not be listed and I will check by hand</label></div>{% endif %}
@@ -120,6 +130,15 @@
       <label>More than {{ guard.bulk_limit }} records: a second approver, a different person, must also sign</label>
       <input name="second_approver" placeholder="a different person" autocomplete="off">
     </div>
+    {% if verified %}
+    <p class="muted" style="margin:8px 0 0">✓ Identity checked by {{ verified.by }} on {{ verified.at }}{% if verified.method %}: {{ verified.method }}{% endif %}.</p>
+    {% else %}
+    <div style="margin-top:8px">
+      <label style="margin:0 0 2px">Identity: how do you know this is the person? (needed before anything is held or deleted)</label>
+      <input name="identity_method" id="identity-method" value="{{ identity_suggestion }}" placeholder="e.g. replied from the same address, called back, checked ID" autocomplete="off">
+      {% if identity_suggestion %}<span class="muted">Suggested because every ticked record is an exact match. Edit it if you checked differently.</span>{% endif %}
+    </div>
+    {% endif %}
     <div class="row" style="gap:12px; flex-wrap:wrap; align-items:center; margin-top:8px">
       <label style="margin:0">Approving as</label>
       <input name="approver" value="{{ remembered_approver }}" placeholder="your name (not {{ operator }})" autocomplete="name" style="max-width:200px" required>
@@ -127,14 +146,14 @@
       <input type="hidden" name="then_erase" value="1">
       <button type="button" id="hold-btn" class="hold-btn" aria-describedby="hold-help">
         <svg class="ring" viewBox="0 0 36 36" aria-hidden="true"><circle cx="18" cy="18" r="15" class="ring-bg"/><circle cx="18" cy="18" r="15" class="ring-fg" id="ring-fg"/></svg>
-        <span id="hold-label">Hold to erase {{ n_hold + n_del + n_red }} records for {{ req.email }}</span>
+        <span id="hold-label">Hold to approve</span>
       </button>
     </div>
-    <p id="hold-help" class="muted" style="margin:6px 0 0">Press and hold for 2 seconds (mouse, touch, or the Space / Enter key). It cannot be undone.
+    <p id="hold-help" class="muted" style="margin:6px 0 0">Press and hold for 2 seconds (mouse, touch, or the Space / Enter key). Deletions cannot be undone; held records are deleted by the timer on their dates.
       {{ guard.notice }}</p>
     <details style="margin-top:6px"><summary class="muted">Can't hold? Confirm with a checkbox instead</summary>
-      <label><input type="checkbox" id="alt-ok" style="width:auto"> Yes: erase the ticked records for {{ req.email }}</label>
-      <button type="submit" id="alt-go" class="btn" style="background:#cf222e" name="confirm" value="checkbox" disabled>Erase ticked records</button>
+      <label><input type="checkbox" id="alt-ok" style="width:auto"> Yes: carry out the plan above for the ticked records of {{ req.email }}</label>
+      <button type="submit" id="alt-go" class="btn" style="background:#cf222e" name="confirm" value="checkbox" disabled>Carry out the plan</button>
     </details>
   </div>
   <style>
@@ -153,15 +172,31 @@
     var limit = parseInt(box.dataset.limit, 10), weak = box.dataset.weak === "1", email = box.dataset.email;
     var altOk = document.getElementById("alt-ok"), altGo = document.getElementById("alt-go");
     var HOLD_MS = 2000, C = 94.25, raf = null, t0 = 0, done = false;
+    var idm = document.getElementById("identity-method");
+    function fmt(iso) { var d = new Date(iso + "T00:00:00"); return d.toLocaleDateString("en-GB", {day: "numeric", month: "short", year: "numeric"}); }
     function refresh() {
-      var n = {hold: 0, "delete": 0, redact: 0}, ticked = 0, low = false;
-      acts.forEach(function (a) { if (a.checked) { ticked++; n[a.dataset.action] = (n[a.dataset.action] || 0) + 1; if (a.dataset.low === "1") low = true; } });
+      var n = {hold: 0, "delete": 0, redact: 0}, ticked = 0, low = false, until = [];
+      acts.forEach(function (a) { if (a.checked) { ticked++; n[a.dataset.action] = (n[a.dataset.action] || 0) + 1; if (a.dataset.low === "1") low = true;
+        if (a.dataset.action === "hold" && a.dataset.until) until.push(a.dataset.until); } });
+      until.sort(); var multi = until.length && until[until.length - 1] !== until[0];
+      var range = until.length ? (multi ? "between " + fmt(until[0]) + " and " + fmt(until[until.length - 1]) : "until " + fmt(until[0])) : "";
       document.getElementById("s-hold").textContent = n.hold; document.getElementById("s-del").textContent = n["delete"];
       document.getElementById("s-red").textContent = n.redact; document.getElementById("s-skip").textContent = acts.length - ticked;
+      document.getElementById("s-until").textContent = range;
+      document.getElementById("s-today").textContent = n["delete"] !== 0 ? "" : n.hold
+        ? "Nothing is deleted today: held records stay in their systems, locked and restricted, until their dates."
+        : "Nothing is deleted: only the person's email and phone are cut out of the ticked records.";
       document.getElementById("reason-block").style.display = (weak || low) ? "block" : "none";
       document.getElementById("second-block").style.display = ticked > limit ? "block" : "none";
-      label.textContent = ticked ? "Hold to erase " + ticked + " record" + (ticked === 1 ? "" : "s") + " for " + email : "Tick records first";
-      btn.disabled = !ticked; if (altGo) altGo.disabled = !ticked || !altOk.checked;
+      var needId = idm && idm.value.trim() === "";
+      var parts = [];
+      if (n.hold) parts.push(n.hold + " held " + range);
+      if (n["delete"]) parts.push(n["delete"] + " deleted now");
+      if (n.redact) parts.push(n.redact + " redacted now");
+      label.textContent = !ticked ? "Tick records first" : needId ? "Check identity first"
+        : (n["delete"] === 0 && n.redact === 0) ? "Hold to lock " + n.hold + " record" + (n.hold === 1 ? "" : "s") + " " + range + " (nothing deleted today)"
+        : "Hold to approve: " + parts.join(", ");
+      btn.disabled = !ticked || needId; if (altGo) altGo.disabled = !ticked || needId || !altOk.checked;
     }
     function stop() { if (raf) cancelAnimationFrame(raf); raf = null; if (!done) ring.style.strokeDashoffset = C; }
     function tick(now) {
@@ -178,6 +213,7 @@
     btn.addEventListener("blur", stop);
     acts.forEach(function (a) { a.addEventListener("change", refresh); });
     if (altOk) altOk.addEventListener("change", refresh);
+    if (idm) idm.addEventListener("input", refresh);
     refresh();
   })();
   </script>

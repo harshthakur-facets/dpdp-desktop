@@ -31,7 +31,7 @@ def test_one_click_search_needs_no_identity_check_but_hold_and_handover_do(clien
                .headers["location"].rsplit("/", 1)[1])
     client.post(f"/requests/{rid2}/type", data={"request_type": "erasure"})
     page = client.get(f"/requests/{rid2}").text
-    assert "HOLD until" in page and "SHOWN to the person" not in page                    # re-searched as an erasure plan
+    assert "HELD until" in page and "SHOWN to the person" not in page                    # re-searched as an erasure plan
     ids = [x["id"] for x in conn.execute("SELECT id FROM manifest_items WHERE request_id = ? AND include_item = 1", (rid2,))]
     r = client.post(f"/requests/{rid2}/approve", data={"approver": "priya", "typed_email": "asha.rao@example.com",
                                                       "confirm_count": str(len(ids)), "include": [str(i) for i in ids]},
@@ -100,7 +100,7 @@ def test_full_erasure_flow(client):
     assert next(c for c in data["contacts"] if c["id"] == "101")["restricted"]
     assert is_suppressed(conn, "ASHA.RAO@example.com")
     actions = [e["action"] for e in conn.execute("SELECT action FROM audit_events WHERE request_id = ?", (rid,))]
-    assert actions == ["request_received"] + ["discovery_ran"] * 4 + ["jump_ran", "identity_verified"] + ["discovery_ran"] * 4 + ["jump_ran"] + [
+    assert actions == ["request_received"] + ["discovery_ran"] * 4 + ["jump_ran", "identity_verified"] + ["discovery_ran"] * 4 + ["jump_ran", "approval_refused"] + [
         "erasure_approved", "ad_audiences_prepared", "erase_ran", "name_left_in_text", "needs_attention", "verify_passed", "suppression_added"] + ["manual_task_recorded"] * 4 + ["request_closed"]
 
 
@@ -126,11 +126,11 @@ def test_access_request_plan_says_show_not_hold_or_delete(client):
     assert "What the person is shown" in html and "Would be held until" not in html
     # the erasure request for the same person still says HOLD
     rid2 = discovered(client, "asha.rao@example.com", "erasure")
-    assert "HOLD until" in client.get(f"/requests/{rid2}").text
+    assert "HELD until" in client.get(f"/requests/{rid2}").text
     # an access request turned into an erasure request is searched again at once, so its plan says HOLD, not "shown"
     client.post(f"/requests/{rid}/type", data={"request_type": "erasure"})
     page = client.get(f"/requests/{rid}").text
-    assert "HOLD until" in page and "SHOWN to the person" not in page
+    assert "HELD until" in page and "SHOWN to the person" not in page
 
 
 def test_not_searched_yet_is_shown_only_before_a_search(client):
@@ -160,8 +160,9 @@ def test_press_and_hold_replaces_typing_but_keeps_every_backend_safeguard(client
     rid = discovered(client)                                  # asha: exact matches only, identity checked
     page = client.get(f"/requests/{rid}").text
     # the page: a plain summary, the hold button, the checkbox alternative; none of the typing fields
-    assert "Hold to erase" in page and "Press and hold for 2 seconds" in page and "Can't hold?" in page
-    assert "If you go ahead:" in page and "held (locked and kept for the legal period" in page
+    assert "Hold to approve" in page and "Press and hold for 2 seconds" in page and "Can't hold?" in page
+    assert "If you go ahead:" in page and "held (locked and kept in the system " in page
+    assert "Nothing is deleted today" in page and "HELD until" in page and "Not deleted today" in page   # plain words
     assert 'name="typed_email"' not in page and 'name="confirm_count"' not in page and "Final approval" not in page
     assert 'id="reason-block" style="display:none"' in page        # every ticked record is an exact match: no identity text
     assert 'id="second-block" style="display:none"' in page and "a second approver" in page and 'data-limit="50"' in page
@@ -201,3 +202,46 @@ def test_identity_text_and_second_approver_appear_only_when_needed(client):
     assert "error=" in r.headers["location"] and "how you confirmed" in r.headers["location"].replace("+", " ").lower() or "error=" in r.headers["location"]
     # and a typed approval (the old form fields) still works for scripts
     assert "error=" in approve(client, rid, approver="harsh")
+
+
+def test_identity_sits_next_to_the_button_and_refusals_are_logged(client):
+    from app import db
+    # a request created and searched in one click: identity is NOT yet checked
+    rid = int(client.post("/requests", data={"email": "asha.rao@example.com", "request_type": "erasure"},
+                          follow_redirects=False).headers["location"].rsplit("/", 1)[1])
+    conn = db.connect()
+    page = client.get(f"/requests/{rid}").text
+    assert 'name="identity_method"' in page and "Check identity first" in page or "how do you know this is the person" in page
+    assert "The requester&#39;s address matches every ticked record exactly" in page or "matches every ticked record exactly" in page
+    ids = [x["id"] for x in conn.execute("SELECT id FROM manifest_items WHERE request_id = ? AND include_item = 1", (rid,))]
+    # refused (no identity given): it is written to the audit log with who and why
+    r = client.post(f"/requests/{rid}/approve", data={"approver": "priya", "confirm": "hold", "include": [str(i) for i in ids]},
+                    follow_redirects=False)
+    assert "error=" in r.headers["location"]
+    ev = list(conn.execute("SELECT * FROM audit_events WHERE request_id = ? AND action = 'approval_refused'", (rid,)))
+    assert len(ev) == 1 and ev[0]["actor"] == "priya" and "identity" in ev[0]["detail"]
+    # refused: the operator approving their own request
+    client.post(f"/requests/{rid}/approve", data={"approver": "harsh", "confirm": "hold",
+                                                 "include": [str(i) for i in ids]}, follow_redirects=False)
+    assert len(list(conn.execute("SELECT * FROM audit_events WHERE request_id = ? AND action = 'approval_refused'", (rid,)))) == 2
+    # one step: the identity is recorded as the approver's own, then the approval goes through and the erase runs
+    r = client.post(f"/requests/{rid}/approve", data={"approver": "priya", "identity_method": "replied from the same address",
+                                                      "confirm": "hold", "then_erase": "1", "include": [str(i) for i in ids]},
+                    follow_redirects=False)
+    assert "error=" not in r.headers["location"]
+    st = db.get_request(conn, rid)
+    assert st["status"] == "erased"
+    acts = [(e["action"], e["actor"]) for e in conn.execute("SELECT action, actor FROM audit_events WHERE request_id = ?", (rid,))]
+    assert ("identity_verified", "priya") in acts
+    page = client.get(f"/requests/{rid}").text
+    assert "What happened:" in page and "held, not deleted yet" in page and "Rule 8(3)" in page
+
+
+def test_the_page_says_when_something_is_deleted_now_and_the_hold_button_names_the_dates(client):
+    rid = discovered(client)
+    page = client.get(f"/requests/{rid}").text
+    # a redact is "now", a hold is "until <date>", and there is a data-until for the button's label
+    assert "Person&#39;s email and phone cut out now" in page or "email and phone cut out now" in page
+    import re
+    assert re.search(r'data-until="\d{4}-\d{2}-\d{2}"', page)
+    assert "HELD until <b>" in page and re.search(r"HELD until <b>\d{1,2} [A-Z][a-z]{2} \d{4}</b>", page)

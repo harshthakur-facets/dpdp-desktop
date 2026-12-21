@@ -29,8 +29,13 @@ Open http://127.0.0.1:8000 and leave Terminal open while you use it. Stop it wit
    HOLD, delete or redact per record). A look-up only shows the person what is held.
 3. **Mark identity checked**: say how you checked it is really her. This is needed before anything is held, deleted or
    handed over (approving an erasure, closing a look-up), never for searching. It can be done before or after the search.
-4. **Hold to erase**: tick the records and read the plain summary above the button (how many will be held, deleted and
-   redacted, and how many left untouched). Enter your name once (it is remembered for the day), then **press and hold the
+4. **Hold to approve**: tick the records and read the plain summary above the button: how many will be **held** (locked
+   and kept in their system until a date, then deleted automatically: *not deleted today*), how many **deleted now**, how
+   many **redacted now** (the person's email and phone cut out, the record stays), and how many left untouched. The
+   button's own label says the same ("Hold to lock 15 records between 1 Jun 2027 and 21 Dec 2027 (nothing deleted today)").
+   Next to it is the one identity field ("how do you know this is the person?"; prefilled with a suggestion when every
+   ticked record is an exact match; the button reads "Check identity first" and stays off until it is filled, unless
+   identity was already recorded). Enter your name once (it is remembered for the day), then **press and hold the
    red button for 2 seconds** (mouse, touch, or the Space or Enter key; releasing early cancels). Nothing is typed. If you
    can't hold, "Confirm with a checkbox instead" does the same. You can't approve your own request.
 5. **Erase (mock)**: runs straight after the hold. It takes her records out of active use and keeps a restricted copy for 1 year from when each was last processed (DPDP Rule 8(3)), redacts her out of the shared company note, holds the audit row until 2027-06-01 with her email replaced by a keyed hash, searches again to prove she's gone, and adds a hashed suppression entry.
@@ -393,8 +398,10 @@ uncertain match is ticked (or nothing matched the sender's own address), and the
 limit (`bulk_limit`, default 50, in settings). The backend refuses all of these the same way whatever the page shows:
 no approval without a recorded identity check, only ticked records are ever touched, the approver is a named person other
 than the operator, an uncertain match needs a written reason, gaps need acknowledging. The approval is recorded in the
-audit log with who approved and how it was confirmed (`hold`, `checkbox` or `typed`); the erase then re-searches and stops
-if anything changed.
+audit log with who approved and how it was confirmed (`hold`, `checkbox` or `typed`); a refused approval is logged too
+(`approval_refused`: who tried and why); the erase then re-searches and stops if anything changed. After an erase the page
+says what happened in plain words: records are *held, not deleted yet* (and still visible in their systems, restricted)
+until their dates, which is why a held record still shows in, for example, the HubSpot connector.
 
 
 - **Uncertain plans need a written reason.** If nothing matched the sender's own address, or a person ticks an uncertain
