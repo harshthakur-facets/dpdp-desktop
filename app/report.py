@@ -83,9 +83,14 @@ def to_markdown(rep: dict) -> str:
            f"Received {q['received']} · respond by {q['respond_by']} · status **{q['status']}** · approved by {q['approved_by'] or 'nobody yet'} · report as of {rep['as_of']}", ""]
     if q["open_point"] and q["status"] != "closed":
         out += [f"**Open point:** {q['open_point']}", ""]
-    out += [f"Found **{rep['found']}** records: {c['held']} held, {c['deleted']} deleted, {c['redacted']} redacted, "
-            f"{c['manual']} for a person to do by hand, {c['not_ticked']} left alone by the reviewer, {c['planned']} not acted on yet"
-            + (f", **{c['failed']} failed**" if c["failed"] else "") + f". Hashed suppression entries added: {rep['suppression_entries']}.", ""]
+    access = q["type"] == "access"
+    if access:
+        out += [f"Found **{rep['found']}** records about this person, all to be **shown to them** in this report. Nothing is "
+                "held, changed or deleted by an access request.", ""]
+    else:
+        out += [f"Found **{rep['found']}** records: {c['held']} held, {c['deleted']} deleted, {c['redacted']} redacted, "
+                f"{c['manual']} for a person to do by hand, {c['not_ticked']} left alone by the reviewer, {c['planned']} not acted on yet"
+                + (f", **{c['failed']} failed**" if c["failed"] else "") + f". Hashed suppression entries added: {rep['suppression_entries']}.", ""]
     base = [("Store", lambda r: r["store"]), ("Record", lambda r: f"{r['type']} `{r['pointer']}`")]
     if s["held"]:
         out += ["## Held (restricted, out of active use)", "",
@@ -114,7 +119,12 @@ def to_markdown(rep: dict) -> str:
                                                 ("Score", lambda r: r["score"]), ("How it was reached", lambda r: r["chain"])])]
     if s["failed"]:
         out += ["## FAILED: needs attention", "", _table(s["failed"], base)]
-    if s["planned"]:
+    if s["planned"] and access:
+        out += ["## What the person is shown", "",
+                _table(s["planned"], base + [("Class", lambda r: r["class"]), ("Record date", lambda r: r["record_date"]),
+                                             ("Matched on", lambda r: r["matched_on"]), ("Confidence", lambda r: r["confidence"]),
+                                             ("How it was reached", lambda r: r["chain"])])]
+    elif s["planned"]:
         out += ["## Planned, not acted on yet", "", _table(s["planned"], base + [("Plan", lambda r: r["plan"]), ("Class", lambda r: r["class"]),
                                           ("Would be held until", lambda r: r["hold_until"]), ("Matched on", lambda r: r["matched_on"]),
                                           ("Score", lambda r: r["score"]), ("How it was reached", lambda r: r["chain"])])]

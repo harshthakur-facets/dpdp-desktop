@@ -12,9 +12,11 @@
    Received: {{ req.received }} · Respond by: {{ req.respond_by }} · Status: <b>{{ req.status }}</b> · Approved by: {{ req.approved_by or "nobody yet" }}
    · <a href="/requests/{{ req.id }}/report.md">download as Markdown</a></p>
 {% if req.open_point and req.status != "closed" %}<p><b>Open point:</b> {{ req.open_point }}</p>{% endif %}
-<p>Found <b>{{ rep.found }}</b> records: {{ rep.counts.held }} held, {{ rep.counts.deleted }} deleted, {{ rep.counts.redacted }} redacted,
+{% if req.type == "access" %}<p>Found <b>{{ rep.found }}</b> records about this person, all to be <b>shown to them</b> in this report. Nothing is held, changed or deleted by an access request.</p>
+{% else %}<p>Found <b>{{ rep.found }}</b> records: {{ rep.counts.held }} held, {{ rep.counts.deleted }} deleted, {{ rep.counts.redacted }} redacted,
    {{ rep.counts.manual }} for a person to do by hand, {{ rep.counts.not_ticked }} left alone by the reviewer, {{ rep.counts.planned }} not acted on yet{% if rep.counts.failed %}, <b>{{ rep.counts.failed }} failed</b>{% endif %}.
    Hashed suppression entries added: {{ rep.suppression_entries }}.</p>
+{% endif %}
 {% macro rows(list, extra) %}
 <table><tr><th>Store</th><th>Record</th>{% for h in extra %}<th>{{ h[0] }}</th>{% endfor %}</tr>
 {% for r in list %}<tr><td>{{ r.store }}</td><td>{{ r.type }} <code>{{ r.pointer }}</code></td>{% for h in extra %}<td>{{ r[h[1]] if r[h[1]] is not none else "" }}</td>{% endfor %}</tr>{% endfor %}</table>
@@ -31,7 +33,8 @@
 </table>{% endif %}
 {% if s.not_ticked %}<h3>Found but not touched (not ticked by the reviewer)</h3><p class="muted">Usually uncertain matches. Nothing was changed.</p>{{ rows(s.not_ticked, [("Matched on","matched_on"),("Confidence","confidence")]) }}{% endif %}
 {% if s.failed %}<h3>FAILED: needs attention</h3>{{ rows(s.failed, []) }}{% endif %}
-{% if s.planned %}<h3>Planned, not acted on yet</h3>{{ rows(s.planned, [("Plan","plan"),("Class","class"),("Would be held until","hold_until"),("Matched on","matched_on")]) }}{% endif %}
+{% if s.planned and rep.request.type == "access" %}<h3>What the person is shown</h3><p class="muted">Nothing is held, changed or deleted by an access request.</p>{{ rows(s.planned, [("Class","class"),("Record date","record_date"),("Matched on","matched_on"),("Confidence","confidence")]) }}
+{% elif s.planned %}<h3>Planned, not acted on yet</h3>{{ rows(s.planned, [("Plan","plan"),("Class","class"),("Would be held until","hold_until"),("Matched on","matched_on")]) }}{% endif %}
 {% if not rep.found %}<p>Nothing found in the connected stores.</p>{% endif %}
 <h3>Steps taken (audit log)</h3>
 <table><tr><th>When (UTC)</th><th>Who</th><th>Action</th><th>Detail</th></tr>

@@ -46,7 +46,8 @@
   {% endif %}
 </div>
 {% macro plan_text(i) -%}
-  {%- if i.action == "hold" -%}HOLD until <b>{{ i.hold_until }}</b> ({{ i.retention_class }}): locked down, then deleted by the timer
+  {%- if i.action == "show" -%}SHOWN to the person in the access report. Nothing is held, changed or deleted.
+  {%- elif i.action == "hold" -%}HOLD until <b>{{ i.hold_until }}</b> ({{ i.retention_class }}): locked down, then deleted by the timer
   {%- elif i.action == "redact" -%}Remove the person from this shared record (record stays)
   {%- else -%}DELETE{%- endif -%}
 {%- endmacro %}

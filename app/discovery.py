@@ -123,6 +123,8 @@ def run_discovery(conn, request_id: int, actor: str, connectors=None) -> int:
             row = asdict(f)
             hold_until = None
             row["action"] = retention_policy.planned_action(row["action"], row["retention_class"])
+            if req["request_type"] == "access":
+                row["action"] = "show"   # an access request only SHOWS the person what is held: nothing is held, changed or deleted
             if row["action"] == "hold":
                 # Rule 8(3): the plan is to HOLD this record (restricted) until its period ends, not delete it now.
                 hold_until = retention_policy.hold_until(row["retention_class"], row["record_date"])

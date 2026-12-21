@@ -80,3 +80,26 @@ def test_full_erasure_flow(client):
 def test_access_request_cannot_be_erased(client):
     rid = discovered(client, "chen.li@example.net", "access")
     assert "error=" in approve(client, rid)
+
+
+def test_access_request_plan_says_show_not_hold_or_delete(client):
+    """An access (look-up) request only shows the person what is held. Plan, request page and report must not say
+    'HOLD ... deleted by the timer'."""
+    from app import db
+    rid = discovered(client, "asha.rao@example.com", "access")
+    conn = db.connect()
+    actions = {r["action"] for r in conn.execute("SELECT action FROM manifest_items WHERE request_id = ?", (rid,))}
+    assert actions == {"show"} and conn.execute("SELECT COUNT(*) FROM manifest_items WHERE hold_until IS NOT NULL").fetchone()[0] == 0
+    page = client.get(f"/requests/{rid}").text
+    assert "SHOWN to the person in the access report" in page and "HOLD until" not in page and "deleted by the timer" not in page
+    md = client.get(f"/requests/{rid}/report.md").text
+    assert "shown to them" in md and "What the person is shown" in md and "records: " not in md
+    assert "Would be held until" not in md and "Planned, not acted on yet" not in md
+    html = client.get(f"/requests/{rid}/report").text
+    assert "What the person is shown" in html and "Would be held until" not in html
+    # the erasure request for the same person still says HOLD
+    rid2 = discovered(client, "asha.rao@example.com", "erasure")
+    assert "HOLD until" in client.get(f"/requests/{rid2}").text
+    # an access request later turned into an erasure request must be searched again before it can be approved
+    client.post(f"/requests/{rid}/type", data={"request_type": "erasure"})
+    assert "error=" in approve(client, rid)

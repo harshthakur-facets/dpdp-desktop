@@ -112,6 +112,8 @@ def approve(conn, rid: int, approver: str, prepared_by: str, typed_email: str = 
         raise StepError("type the person's email exactly as shown to confirm who is being erased")
 
     items = conn.execute("SELECT * FROM manifest_items WHERE request_id = ?", (rid,)).fetchall()
+    if any(i["action"] == "show" for i in items):
+        raise StepError("this request was searched as an access request (nothing to delete): search again now that it is an erasure request")
     ids = {i["id"] for i in items}
     chosen = set(include_ids or [])
     if not chosen <= ids:
