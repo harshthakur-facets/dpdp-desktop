@@ -228,6 +228,17 @@ uvicorn app.main:app --port 8000      # then make a request for asha.rao@example
 What the dummy models: bearer tokens tied to an account id and scopes (401, 403 MISSING_SCOPES), search operators, limits and paging, case-insensitive EQ, archived records hidden from search, 207 batch reads, v4 association paging, and 400 when writing a property that does not exist.
 It also models GDPR delete and the blocklist, 429s with HubSpot's headers and no Retry-After, and injected 429/502 errors.
 
+**Found on a real developer test account (21 Dec 2026), now modelled by the dummy:**
+- `hs_email_optout` is read-only: writing it fails the whole update with "read only property". The hold now writes only
+  the two custom hold fields. The opt-out goes through the communication preferences API
+  (`ERASURE_DESK_HUBSPOT_OPTOUT=api`, needs `communication_preferences.write`) or, by default, becomes a tracked manual
+  task on the request that blocks closing until a person records it.
+- Addresses are stored in lower case.
+- Search lags a write by a few seconds, so the connector waits once (`ERASURE_DESK_HUBSPOT_SETTLE_SECONDS`, default 5)
+  before the desk's re-check.
+- The contact's permanent delete also takes its tasks, so the later delete of that task finds nothing. It is now recorded
+  as "already gone", not as a failure.
+
 **What a dummy cannot prove.** These need the sandbox:
 - **API drift.** HubSpot is moving to date-versioned paths (`/crm/objects/2026-09/...`). The connector uses `/crm/v3` and `/crm/v4`, which are still documented, but no retirement date has been checked.
 - **Text search.** HubSpot does not publish how it tokenises note text. The connector searches the whole address and its pieces, and confirms every hit against the text. `--strict-tokens` shows the pessimistic case still works, but only a real account proves it.
@@ -235,7 +246,7 @@ It also models GDPR delete and the blocklist, 429s with HubSpot's headers and no
 - **What GDPR delete removes.** The dummy follows HubSpot's help page "Understand restorable and permanent contact deletions", read pessimistically: calls and tasks stay unlinked, while notes, emails and meetings that hang only off the contact go. Check this on the sandbox.
 - **Whether a second address is blocklisted.** The dummy assumes it is not.
 - **Real rate limits.** The dummy uses 100 calls per 10 seconds (Free/Starter) and 5 searches a second. Real limits depend on the plan and are shared with Outrider and every other app on the account.
-- **Search lag.** Real HubSpot search can lag a write by a few seconds, so a re-check straight after a redact may still see the old text. The dummy has no lag.
+- **Search lag.** Confirmed on the test account; the connector waits before the re-check, but the dummy has no lag, so whether 5 seconds is always enough is unproven.
 - **Things HubSpot keeps that no API reaches:** the recycling bin (90 days), email open and click stats, analytics, and anything in other HubSpot tools.
 
 ### Scopes to ask HubSpot for (private app or service key, sandbox first)
@@ -247,6 +258,7 @@ It also models GDPR delete and the blocklist, 429s with HubSpot's headers and no
 | `crm.objects.deals.read` | read deal associations |
 | `crm.objects.contacts.write` | hold (PATCH), redact notes and tasks, archive activities, GDPR delete |
 | `crm.schemas.contacts.write` | create the two hold properties, once (three in minimal mode) |
+| `communication_preferences.write` | optional: with `ERASURE_DESK_HUBSPOT_OPTOUT=api`, opt a held contact out of all email by API. Without it, each erasure opens a tracked "opt out of all email" task for a person |
 | `crm.schemas.contacts.read` | only for minimal held copies: list contact properties so everything off the whitelist can be cleared |
 
 `GET /account-info/v3/details` needs no extra scope. If HubSpot grants the granular activity scopes to your app, add `crm.objects.notes.read/write`, `crm.objects.calls.read/write` and `crm.objects.tasks.read/write` too. They are harmless if unused.
@@ -342,7 +354,7 @@ the test bed.
 **Live HubSpot in minimal mode** (`python -m testbed.hubspot_e2e --minimal-held-copy`, against the dummy only so far). The
 connector lists the type's properties, reads the record and clears every filled, writable property not on the whitelist:
 
-- Contacts keep the id, HubSpot's own dates, the email opt-out and the hold tags. The main email goes into a third custom
+- Contacts keep the id, HubSpot's own dates, the email opt-out (HubSpot's read-only flag) and the hold tags. The main email goes into a third custom
   property, `erasure_desk_email_hash`, as a keyed hash (HubSpot's email field only takes a real address); the email,
   secondary emails, name, phone, job title, company, LinkedIn URL and any custom fields are cleared.
 - Calls, emails, meetings, tasks and notes linked only to that contact keep their date and links; titles, bodies and

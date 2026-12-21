@@ -166,3 +166,71 @@ def test_full_is_still_the_default_for_the_live_connector(monkeypatch, tmp_path)
         assert hs.snapshot()["objects"]["calls"]["2001"]["properties"]["hs_call_body"]
     finally:
         srv.stop()
+
+
+def test_dummy_refuses_read_only_properties_and_lowercases_emails(api, hs):
+    """As real HubSpot does (seen on a developer test account): the email opt-out cannot be written, addresses are stored
+    in lower case."""
+    r = api.patch("/crm/v3/objects/contacts/101", headers=FULL, json={"properties": {"hs_email_optout": "true"}})
+    assert r.status_code == 400 and "read only property" in r.json()["message"] and "READ_ONLY_VALUE" in r.json()["message"]
+    assert hs.objects["contacts"]["104"]["properties"]["email"] == "meera.iyer@example.com"
+    r = api.post("/communication-preferences/v4/statuses/asha.rao%40example.com/unsubscribe-all?channel=EMAIL", headers=FULL)
+    assert r.status_code == 403                                                      # needs communication_preferences.write
+    r = api.post("/communication-preferences/v4/statuses/asha.rao%40example.com/unsubscribe-all?channel=EMAIL",
+                 headers={"Authorization": "Bearer dummy-sandbox-optout"})
+    assert r.status_code == 200 and hs.objects["contacts"]["101"]["properties"]["hs_email_optout"] == "true"
+
+
+def _live_on_dummy(monkeypatch, token, optout=None):
+    from testbed.hubspot_dummy import runner
+    from testbed.hubspot_dummy.server import DummyHubSpot
+    from app.connectors.hubspot_live import HubSpotLiveConnector
+    hs = DummyHubSpot()
+    srv = runner.start(hs)
+    monkeypatch.setenv("HUBSPOT_BASE_URL", srv.url)
+    monkeypatch.setenv("HUBSPOT_ACCESS_TOKEN", token)
+    monkeypatch.setenv("ERASURE_DESK_HUBSPOT_SANDBOX_WRITES", "1")
+    monkeypatch.setenv("ERASURE_DESK_HUBSPOT_SANDBOX_PORTAL_ID", "90000001")
+    monkeypatch.delenv("ERASURE_DESK_HELD_COPY", raising=False)
+    if optout:
+        monkeypatch.setenv("ERASURE_DESK_HUBSPOT_OPTOUT", optout)
+    else:
+        monkeypatch.delenv("ERASURE_DESK_HUBSPOT_OPTOUT", raising=False)
+    slept = []
+    return hs, srv, HubSpotLiveConnector(min_interval=0.01, sleep=slept.append), slept
+
+
+def test_lock_never_writes_the_read_only_opt_out(monkeypatch):
+    hs, srv, c, _ = _live_on_dummy(monkeypatch, "dummy-sandbox-full")
+    try:
+        assert c.lock("hubspot:contact/101", "asha.rao@example.com", "2027-12-31") == "held"
+        p = hs.objects["contacts"]["101"]["properties"]
+        assert p["erasure_desk_hold"] == "true" and p.get("hs_email_optout") != "true"
+        assert c.take_followups() == ["hubspot_optout"]
+    finally:
+        srv.stop()
+
+
+def test_opt_out_by_api_when_switched_on(monkeypatch):
+    hs, srv, c, _ = _live_on_dummy(monkeypatch, "dummy-sandbox-optout", optout="api")
+    try:
+        assert c.lock("hubspot:contact/101", "asha.rao@example.com", "2027-12-31") == "held"
+        assert hs.objects["contacts"]["101"]["properties"]["hs_email_optout"] == "true"
+        assert "asha.rao@example.com" in hs.optouts and c.take_followups() == []
+    finally:
+        srv.stop()
+
+
+def test_settle_waits_once_after_writes_and_deleted_children_are_already_gone(monkeypatch):
+    hs, srv, c, slept = _live_on_dummy(monkeypatch, "dummy-sandbox-full")
+    monkeypatch.setenv("ERASURE_DESK_HUBSPOT_SETTLE_SECONDS", "3")
+    try:
+        c.settle()
+        assert 3.0 not in slept                                  # nothing written yet: no wait
+        assert c.erase("hubspot:contact/101", "delete", "asha.rao@example.com", None) == "deleted"
+        c.settle()
+        assert slept.count(3.0) == 1
+        # the contact's own delete already archived its call: deleting it again is not a failure
+        assert c.erase("hubspot:call/2001", "delete", "asha.rao@example.com", None) == "already_gone"
+    finally:
+        srv.stop()

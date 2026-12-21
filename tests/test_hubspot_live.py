@@ -218,7 +218,9 @@ def test_lock_tags_contacts_and_leaves_other_records_to_a_person(monkeypatch):
     fake = FakeHubSpot(portal=111)
     c = conn_for(fake)
     assert c.lock("hubspot:contact/101", "asha.rao@example.com", "2027-12-18") == "held"
-    assert fake.contacts["101"]["hs_email_optout"] == "true" and fake.contacts["101"]["erasure_desk_hold_until"] == "2027-12-18"
+    assert fake.contacts["101"]["erasure_desk_hold_until"] == "2027-12-18"
+    assert "hs_email_optout" not in fake.contacts["101"]                       # read-only in HubSpot: never written
+    assert c.take_followups() == ["hubspot_optout"] and c.take_followups() == []  # a person opts them out instead
     assert c.lock("hubspot:call/11", "asha.rao@example.com", "2027-12-18") == "manual_task"
     # a held contact is no longer planned again, but still owns its calls
     found = {f.pointer for f in c.discover("asha.rao@example.com")}
@@ -259,3 +261,7 @@ def test_full_request_with_the_live_connector_against_the_fake(monkeypatch, tmp_
     out = erasure.erase(conn, rid, "bot", [live])
     assert out.get("redacted") == 1 and out.get("held") == 1 and out.get("manual_task", 0) == 2   # contact held; call+note need a person
     assert db.get_request(conn, rid)["status"] == "erased"
+    from app import ad_audiences
+    assert "hubspot_optout" in {t["platform"] for t in ad_audiences.tasks(conn, rid) if t["status"] == "open"}
+    with pytest.raises(erasure.StepError, match="manual task"):
+        erasure.close(conn, rid, "bot")

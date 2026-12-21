@@ -19,6 +19,8 @@ What it models (each one is something the real connector depends on):
     with X-HubSpot-RateLimit-* headers, and search at 5 requests a second per account with no such headers.
     429 answers carry no Retry-After header unless asked (HubSpot's usually do not).
   * Chaos: a fraction of answers can be turned into 429 or 502 on purpose, from a fixed seed so runs repeat.
+  * Read-only properties (system, calculated, hs_email_optout) answer 400 READ_ONLY_VALUE, as HubSpot does. Addresses are
+    stored in lower case. POST /communication-preferences/v4/statuses/{email}/unsubscribe-all?channel=EMAIL opts out.
   * GET /crm/v3/properties/{type}: every property with its read-only flag (used to cut a held copy down to a whitelist).
   * GET /account-info/v3/details with the portal id, used by the connector's "is this really the sandbox" check.
   * /__dummy/... control routes (no auth, local only): request log, state, reset.
@@ -61,7 +63,11 @@ BUILTIN_PROPS = {
     "tasks": {"hs_task_subject", "hs_task_body", "hs_task_status", "hs_task_priority", "hs_timestamp", "hubspot_owner_id"},
 }
 SYSTEM_PROPS = {"hs_object_id", "createdate", "lastmodifieddate", "hs_lastmodifieddate", "hs_createdate"}
-READ_ONLY_PROPS = SYSTEM_PROPS | {"hs_searchable_calculated_phone_number"}
+# hs_email_optout is set by HubSpot from the person's subscription status; writing it answers 400 "read only property"
+# (seen on a real developer test account, 21 Dec 2026). Opt-outs go through the communication preferences API instead.
+READ_ONLY_PROPS = SYSTEM_PROPS | {"hs_searchable_calculated_phone_number", "hs_email_optout"}
+LOWERCASED_PROPS = {"email", "hs_additional_emails"}  # real HubSpot stores addresses in lower case
+OPTOUT_SCOPES = ["communication_preferences.write", "communication_preferences.statuses.batch.write"]
 DEFAULT_RETURNED = {"contacts": ["email", "firstname", "lastname"], "companies": ["name", "domain"],
                     "deals": ["dealname", "amount", "dealstage"], "notes": [], "calls": [], "emails": [], "meetings": [],
                     "tasks": []}
@@ -81,9 +87,16 @@ WRITE_SCOPES = {"crm.objects.contacts.write", "crm.schemas.contacts.write"}
 
 TOKENS = {  # token -> (portal id, scopes). All invented.
     "dummy-sandbox-full": (90000001, READ_SCOPES | WRITE_SCOPES),
+    "dummy-sandbox-optout": (90000001, READ_SCOPES | WRITE_SCOPES | {"communication_preferences.write"}),
     "dummy-sandbox-readonly": (90000001, READ_SCOPES),
     "dummy-production": (12345678, READ_SCOPES | WRITE_SCOPES),  # a "different account": writes must be refused by the app
 }
+
+
+def _store(name: str, value):
+    if value is None:
+        return None
+    return str(value).lower() if name in LOWERCASED_PROPS else str(value)
 
 
 def _now_iso() -> str:
@@ -155,6 +168,7 @@ class DummyHubSpot:
             self.assoc: dict[tuple[str, str], set] = {}  # (type, id) -> {(toType, toId)}
             self.custom_props: dict[str, set] = {t: set() for t in OBJECT_TYPES}
             self.blocklist: set[str] = set()
+            self.optouts: set[str] = set()
             self.gdpr_deleted: list[str] = []
             self.log: list[dict] = []
             self.hits: dict[str, deque] = {}
@@ -173,7 +187,7 @@ class DummyHubSpot:
         unknown = set(props) - self.known_props(otype)
         if unknown:
             raise ValueError(f"seed uses unknown {otype} properties {sorted(unknown)}")
-        self.objects[otype][oid] = {"id": oid, "properties": {k: (None if v is None else str(v)) for k, v in props.items()},
+        self.objects[otype][oid] = {"id": oid, "properties": {k: _store(k, v) for k, v in props.items()},
                                     "createdAt": created, "updatedAt": created, "archived": False}
         return oid
 
@@ -266,7 +280,12 @@ class DummyHubSpot:
         return rec
 
     def check_writable(self, otype: str, props: dict) -> None:
-        bad = [k for k in props if k not in self.known_props(otype) or k in READ_ONLY_PROPS]
+        ro = [k for k in props if k in READ_ONLY_PROPS]
+        if ro:
+            raise ApiError(400, "VALIDATION_ERROR", "Property values were not valid: " + ", ".join(
+                f'{{"isValid":false,"message":"\\"{k}\\" is a read only property; its value cannot be set.","error":"READ_ONLY_VALUE","name":"{k}"}}'
+                for k in ro))
+        bad = [k for k in props if k not in self.known_props(otype)]
         if bad:
             raise ApiError(400, "VALIDATION_ERROR", "Property values were not valid: " + ", ".join(
                 f'{{"isValid":false,"message":"Property \\"{k}\\" does not exist","error":"PROPERTY_DOESNT_EXIST","name":"{k}"}}'
@@ -435,6 +454,20 @@ def make_app(hs: Optional[DummyHubSpot] = None) -> FastAPI:
                 "companyCurrency": "INR", "additionalCurrencies": [], "utcOffset": "+05:30", "utcOffsetMilliseconds": 19800000,
                 "uiDomain": "app.hubspot.com", "dataHostingLocation": "na1"}
 
+    @app.post("/communication-preferences/v4/statuses/{subscriber}/unsubscribe-all")
+    @wrap
+    async def unsubscribe_all(request: Request, subscriber: str):
+        """Opt an address out of all email. HubSpot then shows hs_email_optout as true on the contact."""
+        hs.need(request.state.scopes, OPTOUT_SCOPES)
+        if request.query_params.get("channel") != "EMAIL":
+            raise ApiError(400, "VALIDATION_ERROR", "channel must be EMAIL")
+        addr = subscriber.strip().lower()
+        hs.optouts.add(addr)
+        for r in hs.objects["contacts"].values():
+            if (r["properties"].get("email") or "") == addr:
+                r["properties"]["hs_email_optout"] = "true"
+        return {"subscriberIdString": addr, "statuses": [], "channel": "EMAIL"}
+
     @app.post("/crm/v3/objects/contacts/gdpr-delete")
     @wrap
     async def gdpr(request: Request):
@@ -493,7 +526,7 @@ def make_app(hs: Optional[DummyHubSpot] = None) -> FastAPI:
         props = body.get("properties") or {}
         rec = hs.get_live(otype, oid)
         hs.check_writable(otype, props)
-        rec["properties"].update({k: (None if v is None else str(v)) for k, v in props.items()})
+        rec["properties"].update({k: _store(k, v) for k, v in props.items()})
         rec["updatedAt"] = _now_iso()
         return hs.shape(otype, rec, list(props))
 

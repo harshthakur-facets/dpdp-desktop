@@ -51,7 +51,13 @@ MAX_RETRIES = 3
 # keeps. "id" is the record id and "contact_id" the association, both kept anyway; "last_activity" is HubSpot's own
 # read-only lastmodifieddate. The email is kept only as a keyed hash, in a custom property, because HubSpot's email
 # property accepts only a real address.
-LIVE_NAME = {"date": "hs_timestamp", "hs_email_optout": "hs_email_optout", "email": "erasure_desk_email_hash"}
+LIVE_NAME = {"date": "hs_timestamp", "email": "erasure_desk_email_hash"}   # hs_email_optout is read-only: HubSpot keeps it
+# hs_email_optout cannot be written (HubSpot answers "read only property"). The opt-out goes through the communication
+# preferences API when ERASURE_DESK_HUBSPOT_OPTOUT=api (needs the communication_preferences.write scope); otherwise each
+# held contact opens a tracked manual task on the request ("opt the person out of all email").
+OPTOUT_TASK = "hubspot_optout"
+# Real HubSpot search can lag a write by a few seconds. Before the desk's re-check, the connector waits this long once.
+SEARCH_SETTLE_SECONDS = 5.0
 HOLD_PROPS = {"erasure_desk_hold", "erasure_desk_hold_until", "erasure_desk_email_hash"}
 
 
@@ -74,6 +80,8 @@ class HubSpotLiveConnector(Connector):
         self._last = 0.0
         self._write_checked = False
         self._props_ready = False
+        self._followups: list[str] = []
+        self._wrote = False
 
     def __repr__(self) -> str:  # never show anything configurable
         return "HubSpotLiveConnector()"
@@ -95,6 +103,8 @@ class HubSpotLiveConnector(Connector):
         return t
 
     def _request(self, method: str, path: str, json=None, params=None, allow_404: bool = False):
+        if method != "GET" and not path.endswith(("/search", "/batch/read")):
+            self._wrote = True
         for attempt in range(MAX_RETRIES + 1):
             wait = self._min_interval - (time.monotonic() - self._last)
             if wait > 0:
@@ -303,10 +313,36 @@ class HubSpotLiveConnector(Connector):
             return self._cut_to_whitelist(otype, rid, None)
         self.ensure_hold_properties()
         r = self._request("PATCH", f"/crm/v3/objects/contacts/{rid}", allow_404=True, json={"properties": {
-            "hs_email_optout": "true", "erasure_desk_hold": "true", "erasure_desk_hold_until": until}})
+            "erasure_desk_hold": "true", "erasure_desk_hold_until": until}})
         if r is None:
             return "not_found"
+        self._opt_out(rid, email)   # before any cut: the opt-out needs the contact's own address
         return self._cut_to_whitelist("contacts", rid, email) if minimal else "held"
+
+    def _opt_out(self, rid: str, email: str) -> None:
+        """Stops all marketing email to a held contact. By API when switched on, else a tracked task for a person."""
+        if os.environ.get("ERASURE_DESK_HUBSPOT_OPTOUT", "manual").strip().lower() != "api":
+            self._followups.append(OPTOUT_TASK)
+            return
+        props = self._batch_read("contacts", [rid], ["email"]).get(str(rid)) or {}
+        addr = (props.get("email") or email or "").strip().lower()
+        if not addr:
+            self._followups.append(OPTOUT_TASK)
+            return
+        from urllib.parse import quote
+        self._request("POST", f"/communication-preferences/v4/statuses/{quote(addr, safe='')}/unsubscribe-all",
+                      params={"channel": "EMAIL"})
+
+    def take_followups(self) -> list[str]:
+        """Manual tasks the last writes need (read once by erase, then cleared)."""
+        out, self._followups = sorted(set(self._followups)), []
+        return out
+
+    def settle(self) -> None:
+        """Called by erase before its re-check: HubSpot search lags writes by a few seconds."""
+        if self._wrote:
+            self._sleep(float(os.environ.get("ERASURE_DESK_HUBSPOT_SETTLE_SECONDS", SEARCH_SETTLE_SECONDS)))
+            self._wrote = False
 
     def _properties(self, otype: str) -> tuple[list[str], set[str]]:
         """All property names of a type, and the ones HubSpot will not let anyone write (system and calculated)."""
@@ -374,7 +410,8 @@ class HubSpotLiveConnector(Connector):
             r = self._request("POST", "/crm/v3/objects/contacts/gdpr-delete", json={"objectId": rid}, allow_404=True)
             return "deleted" if r is not None else "not_found"
         r = self._request("DELETE", f"/crm/v3/objects/{PLURAL[kind]}/{rid}", allow_404=True)
-        return "archived_recoverable" if r is not None else "not_found"  # stays in HubSpot's recycling bin for a while
+        # 404 usually means the contact's own permanent delete, earlier in the same run, already took it: not a failure.
+        return "archived_recoverable" if r is not None else "already_gone"  # stays in HubSpot's recycling bin for a while
 
     @staticmethod
     def _split(pointer: str) -> tuple[str, str]:

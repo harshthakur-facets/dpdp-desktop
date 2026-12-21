@@ -51,6 +51,14 @@ PLATFORMS = {
 SOURCE = "hubspot_source"
 SOURCE_STEPS = ["In HubSpot, take the person's contact(s) off every list that syncs to an ad platform "
                 "(Marketing > Lists, filter by the person's record), and turn off ad sync on any held contact."]
+# Other manual steps a connector can ask for during erase, tracked the same way (keyed by the connector's task name).
+EXTRA = {
+    "hubspot_optout": ("HubSpot: opt the held contact out of all email", [
+        "HubSpot does not let an app set the email opt-out directly. Open the held contact (tagged 'Erasure Desk hold').",
+        "Unsubscribe it from all email (contact record > Communication subscriptions > Opt out of all email), "
+        "or switch on ERASURE_DESK_HUBSPOT_OPTOUT=api with the communication_preferences.write scope.",
+    ]),
+}
 AUTO_ACTOR = "erasure-desk"
 MIN_NOTE = 10
 
@@ -111,11 +119,20 @@ def handle_sources(conn, rid: int, items, connectors: dict) -> dict:
     return platforms_in
 
 
+def add_extra(conn, rid: int, key: str) -> None:
+    """Opens one of the EXTRA tasks for a request (once)."""
+    title, _ = EXTRA[key]
+    conn.execute("INSERT OR IGNORE INTO manual_tasks (request_id, platform, title, in_source, status, created_at) "
+                 "VALUES (?,?,?,?,?,?)", (rid, key, title, None, "open", db.now()))
+    db.audit(conn, rid, AUTO_ACTOR, "manual_task_opened", {"task": key})
+
+
 def tasks(conn, rid: int) -> list[dict]:
     order = {SOURCE: 0, "google": 1, "linkedin": 2, "meta": 3}
     rows = [dict(r) for r in conn.execute("SELECT * FROM manual_tasks WHERE request_id = ?", (rid,))]
     for r in rows:
-        r["steps"] = SOURCE_STEPS if r["platform"] == SOURCE else PLATFORMS[r["platform"]][1]
+        p = r["platform"]
+        r["steps"] = SOURCE_STEPS if p == SOURCE else PLATFORMS[p][1] if p in PLATFORMS else EXTRA.get(p, ("", []))[1]
     return sorted(rows, key=lambda r: order.get(r["platform"], 9))
 
 
@@ -141,7 +158,7 @@ def complete(conn, task_id: int, actor: str, note: str, outcome: str = "done") -
         raise TaskError(f"write at least {MIN_NOTE} characters on what was done (which audiences, list duration)")
     if "@" in note:
         raise TaskError("leave email addresses out of the note: it is kept with the request")
-    if t["platform"] != SOURCE:
+    if t["platform"] in PLATFORMS:
         src = conn.execute("SELECT status FROM manual_tasks WHERE request_id = ? AND platform = ?",
                            (t["request_id"], SOURCE)).fetchone()
         if src is not None and src["status"] == "open":

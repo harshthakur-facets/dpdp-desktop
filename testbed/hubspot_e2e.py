@@ -32,7 +32,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 ENV_KEYS = ("HUBSPOT_ACCESS_TOKEN", "HUBSPOT_BASE_URL", "ERASURE_DESK_HUBSPOT_SANDBOX_WRITES",
-            "ERASURE_DESK_HUBSPOT_SANDBOX_PORTAL_ID")
+            "ERASURE_DESK_HUBSPOT_SANDBOX_PORTAL_ID", "ERASURE_DESK_HUBSPOT_SETTLE_SECONDS", "ERASURE_DESK_HUBSPOT_OPTOUT")
 SANDBOX_PORTAL = "90000001"
 
 
@@ -69,6 +69,7 @@ class Checks:
 def _env(url: str, token: str, writes: bool) -> None:
     os.environ["HUBSPOT_BASE_URL"] = url
     os.environ["HUBSPOT_ACCESS_TOKEN"] = token
+    os.environ["ERASURE_DESK_HUBSPOT_SETTLE_SECONDS"] = "0"   # the dummy's search has no lag
     if writes:
         os.environ["ERASURE_DESK_HUBSPOT_SANDBOX_WRITES"] = "1"
         os.environ["ERASURE_DESK_HUBSPOT_SANDBOX_PORTAL_ID"] = SANDBOX_PORTAL
@@ -211,8 +212,12 @@ def run(quick: bool = False, chaos: float = 0.0, strict_tokens: bool = False, bu
                      f"({', '.join(f'{k} {v}' for k, v in sorted(counts.items()))})")
             after = objs()
             contact = after["contacts"].get(cid, {}).get("properties", {})
-            ck.check(contact.get("erasure_desk_hold") == "true" and contact.get("hs_email_optout") == "true",
-                     f"{who}: contact is held (opted out of email, tagged with the hold end date)", str(contact)[:120])
+            ck.check(contact.get("erasure_desk_hold") == "true" and contact.get("erasure_desk_hold_until"),
+                     f"{who}: contact is held (tagged with the hold end date)", str(contact)[:120])
+            from app import ad_audiences
+            open_tasks = {t["platform"] for t in ad_audiences.tasks(conn, rid) if t["status"] == "open"}
+            ck.check("hubspot_optout" in open_tasks, f"{who}: the email opt-out (read-only in HubSpot) is a tracked task for "
+                     "a person, and the request cannot close until it is recorded", str(sorted(open_tasks)))
             allowed = {f"contacts/{cid}"} | expect[who]["redacted"]
             stray = _changed(before, after) - allowed
             ck.check(not stray, f"{who}: no other record in HubSpot changed", ", ".join(sorted(stray))[:200])
@@ -369,8 +374,7 @@ def run_minimal(min_interval: float = 0.25, out_dir: Path | None = None) -> Chec
             main = (before["contacts"][cid]["properties"].get("email") or "").lower()
             ck.check(props.get("erasure_desk_email_hash") == pseudonym(main) and "@" not in json.dumps(props),
                      f"{who}: no address is left on the contact, only a keyed hash of the main one", str(props)[:160])
-            ck.check(props.get("erasure_desk_hold") == "true" and props.get("hs_email_optout") == "true",
-                     f"{who}: the contact is still tagged as held and opted out of email")
+            ck.check(props.get("erasure_desk_hold") == "true", f"{who}: the contact is still tagged as held")
             bad = []
             for ref in sorted(owned):
                 t, i = ref.split("/")

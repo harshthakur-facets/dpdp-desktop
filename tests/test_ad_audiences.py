@@ -35,7 +35,7 @@ def test_source_lists_cleared_first_and_one_task_per_platform(client):
 def test_cannot_close_while_tasks_open(client):
     rid = _erased(client)
     r = client.post(f"/requests/{rid}/close", follow_redirects=False)
-    assert "error=" in r.headers["location"] and "ad+platform" in r.headers["location"].replace("%20", "+")
+    assert "error=" in r.headers["location"] and "manual+task" in r.headers["location"].replace("%20", "+")
     assert db.get_request(db.connect(), int(rid))["status"] == "erased"
     finish_ad_tasks(client, rid)
     client.post(f"/requests/{rid}/close")

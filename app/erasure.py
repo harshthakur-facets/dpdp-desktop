@@ -287,11 +287,20 @@ def erase(conn, rid: int, actor: str, connectors=None) -> dict:
         conn.execute("UPDATE manifest_items SET result = ? WHERE id = ?", (result, it["id"]))
         counts[result] = counts.get(result, 0) + 1
     db.audit(conn, rid, actor, "erase_ran", counts)
+    # Steps a connector could not do itself (e.g. HubSpot's email opt-out) become tracked tasks; close waits for them.
+    from app import ad_audiences as _tasks
+    for c in connectors.values():
+        for key in (getattr(c, "take_followups", None) or (lambda: []))():
+            _tasks.add_extra(conn, rid, key)
     conn.commit()
     if failures:
         raise StepError(f"{failures} record(s) failed; nothing is closed. Fix the cause and run erase again (it is safe to repeat)")
 
     _name_check(conn, rid, req, connectors, pre_names)
+
+    for c in connectors.values():   # stores whose search lags their writes (HubSpot) wait a moment before the re-check
+        if hasattr(c, "settle"):
+            c.settle()
 
     # 3. Verify: search again AND scan every field in each store. Only deliberate leftovers may remain.
     kept = {i["pointer"] for i in conn.execute("SELECT pointer FROM manifest_items WHERE request_id = ? AND result IN "
@@ -334,7 +343,8 @@ def close(conn, rid: int, actor: str) -> None:
         from app import ad_audiences
         n_open = ad_audiences.open_count(conn, rid)
         if n_open:
-            raise StepError(f"{n_open} ad platform task(s) are still open: record each one before closing")
+            raise StepError(f"{n_open} manual task(s) are still open (ad platforms, HubSpot email opt-out): "
+                            "record each one before closing")
     held = conn.execute("SELECT COUNT(*) FROM holds WHERE request_id = ? AND status = 'held'", (rid,)).fetchone()[0]
     db.set_status(conn, rid, "closed")
     db.audit(conn, rid, actor, "request_closed", {"records_still_held": held})
