@@ -89,7 +89,7 @@
   <table>
     <tr>{% if reviewing %}<th>Act?</th>{% endif %}<th>Store</th><th>Record</th><th>Where</th><th>Matched on</th><th>What will happen</th><th>Result</th></tr>
     {% for i in items %}
-    <tr>{% if reviewing %}<td><input type="checkbox" name="include" value="{{ i.id }}" style="width:auto" {{ "checked" if i.include_item else "" }}></td>{% endif %}
+    <tr>{% if reviewing %}<td><input type="checkbox" class="act" name="include" value="{{ i.id }}" data-action="{{ i.action }}" data-low="{{ 1 if i.confidence == 'low' else 0 }}" style="width:auto" {{ "checked" if i.include_item else "" }}></td>{% endif %}
         <td>{{ i.store }}</td><td>{{ i.record_type }}<br><span class="muted">{{ i.summary }}</span></td><td><code>{{ i.pointer }}</code></td>
         <td>{{ i.matched_on }}{% if i.confidence == "low" %}<br><b>⚠ possible match: could be someone else. Not ticked.</b>{% endif %}
           {% if i.score is not none %}<br><span class="muted">confidence {{ "%.2f"|format(i.score) }}</span>{% endif %}
@@ -100,20 +100,87 @@
     {% endfor %}
   </table>
   {% if reviewing %}
-  <div style="border-top:1px solid #d0d7de; margin-top:12px; padding-top:8px">
-    <p><b>Step 3. Final approval. This cannot be undone.</b> Only ticked records will be touched. Records outside this list are never touched.</p>
-    {% if guard.weak_identity %}<p class="error"><b>Identity is not proven by the sender's address.</b> Nothing matched the address the request came from. Confirm who is asking before ticking anything.</p>{% endif %}
+  {% set n_hold = items|selectattr("include_item")|selectattr("action", "equalto", "hold")|list|length %}
+  {% set n_del = items|selectattr("include_item")|selectattr("action", "equalto", "delete")|list|length %}
+  {% set n_red = items|selectattr("include_item")|selectattr("action", "equalto", "redact")|list|length %}
+  <div style="border-top:1px solid #d0d7de; margin-top:12px; padding-top:10px" id="approval"
+       data-email="{{ req.email }}" data-limit="{{ guard.bulk_limit }}" data-weak="{{ 1 if guard.weak_identity else 0 }}">
+    <p id="plan-summary" style="margin:0 0 8px"><b>If you go ahead:</b>
+      <span id="s-hold">{{ n_hold }}</span> held (locked and kept for the legal period, then deleted automatically),
+      <span id="s-del">{{ n_del }}</span> deleted now, <span id="s-red">{{ n_red }}</span> with the person's email and phone cut out (the record stays).
+      <span id="s-skip">{{ items|length - n_hold - n_del - n_red }}</span> left untouched. Everything is searched again first; if anything changed, nothing is touched.</p>
+    {% if guard.weak_identity %}<p class="error"><b>Nothing matched the address the request came from.</b> Say below how you confirmed who is asking.</p>{% endif %}
     {% if guard.gaps %}<div class="error"><b>The search has gaps:</b><ul>{% for g in guard.gaps %}<li>{{ g }}</li>{% endfor %}</ul>
       <label><input type="checkbox" name="ack_gaps" value="1" style="width:auto"> I understand some records may not be listed and I will check by hand</label></div>{% endif %}
-    <p class="muted">{{ guard.notice }}</p>
-    <label>How you confirmed it is the same person (needed when the match is uncertain or you tick an uncertain record)</label>
-    <input name="reason" placeholder="e.g. called the number on file, checked ID" autocomplete="off">
-    <label>Second approver (only if you tick more than {{ guard.bulk_limit }} records)</label><input name="second_approver" placeholder="a different person" autocomplete="off">
-    <label>Your name (the approver, not {{ operator }})</label><input name="approver" placeholder="your name">
-    <label>Type the person's email: {{ req.email }}</label><input name="typed_email" autocomplete="off">
-    <label>Type how many records you ticked</label><input name="confirm_count" inputmode="numeric" autocomplete="off">
-    <p><button class="btn" style="background:#cf222e" type="submit">Approve erasure</button></p>
+    <div id="reason-block" style="display:{{ 'block' if guard.weak_identity else 'none' }}">
+      <label>How you confirmed it is the same person (an uncertain match is ticked)</label>
+      <input name="reason" placeholder="e.g. called the number on file, checked ID" autocomplete="off">
+    </div>
+    <div id="second-block" style="display:none">
+      <label>More than {{ guard.bulk_limit }} records: a second approver, a different person, must also sign</label>
+      <input name="second_approver" placeholder="a different person" autocomplete="off">
+    </div>
+    <div class="row" style="gap:12px; flex-wrap:wrap; align-items:center; margin-top:8px">
+      <label style="margin:0">Approving as</label>
+      <input name="approver" value="{{ remembered_approver }}" placeholder="your name (not {{ operator }})" autocomplete="name" style="max-width:200px" required>
+      <input type="hidden" id="confirm" value="">
+      <input type="hidden" name="then_erase" value="1">
+      <button type="button" id="hold-btn" class="hold-btn" aria-describedby="hold-help">
+        <svg class="ring" viewBox="0 0 36 36" aria-hidden="true"><circle cx="18" cy="18" r="15" class="ring-bg"/><circle cx="18" cy="18" r="15" class="ring-fg" id="ring-fg"/></svg>
+        <span id="hold-label">Hold to erase {{ n_hold + n_del + n_red }} records for {{ req.email }}</span>
+      </button>
+    </div>
+    <p id="hold-help" class="muted" style="margin:6px 0 0">Press and hold for 2 seconds (mouse, touch, or the Space / Enter key). It cannot be undone.
+      {{ guard.notice }}</p>
+    <details style="margin-top:6px"><summary class="muted">Can't hold? Confirm with a checkbox instead</summary>
+      <label><input type="checkbox" id="alt-ok" style="width:auto"> Yes: erase the ticked records for {{ req.email }}</label>
+      <button type="submit" id="alt-go" class="btn" style="background:#cf222e" name="confirm" value="checkbox" disabled>Erase ticked records</button>
+    </details>
   </div>
+  <style>
+    .hold-btn{position:relative;display:inline-flex;align-items:center;gap:10px;background:#cf222e;color:#fff;border:0;border-radius:8px;padding:10px 16px;font-size:15px;font-weight:600;cursor:pointer;user-select:none;-webkit-user-select:none;touch-action:none}
+    .hold-btn:focus-visible{outline:3px solid #0969da;outline-offset:2px}
+    .hold-btn[disabled]{background:#8c959f;cursor:not-allowed}
+    .hold-btn .ring{width:26px;height:26px;transform:rotate(-90deg)}
+    .ring-bg{fill:none;stroke:rgba(255,255,255,.35);stroke-width:4}
+    .ring-fg{fill:none;stroke:#fff;stroke-width:4;stroke-linecap:round;stroke-dasharray:94.25;stroke-dashoffset:94.25}
+  </style>
+  <script>
+  (function () {
+    var box = document.getElementById("approval"); if (!box) return;
+    var form = box.closest("form"), acts = Array.prototype.slice.call(form.querySelectorAll("input.act"));
+    var btn = document.getElementById("hold-btn"), ring = document.getElementById("ring-fg"), label = document.getElementById("hold-label");
+    var limit = parseInt(box.dataset.limit, 10), weak = box.dataset.weak === "1", email = box.dataset.email;
+    var altOk = document.getElementById("alt-ok"), altGo = document.getElementById("alt-go");
+    var HOLD_MS = 2000, C = 94.25, raf = null, t0 = 0, done = false;
+    function refresh() {
+      var n = {hold: 0, "delete": 0, redact: 0}, ticked = 0, low = false;
+      acts.forEach(function (a) { if (a.checked) { ticked++; n[a.dataset.action] = (n[a.dataset.action] || 0) + 1; if (a.dataset.low === "1") low = true; } });
+      document.getElementById("s-hold").textContent = n.hold; document.getElementById("s-del").textContent = n["delete"];
+      document.getElementById("s-red").textContent = n.redact; document.getElementById("s-skip").textContent = acts.length - ticked;
+      document.getElementById("reason-block").style.display = (weak || low) ? "block" : "none";
+      document.getElementById("second-block").style.display = ticked > limit ? "block" : "none";
+      label.textContent = ticked ? "Hold to erase " + ticked + " record" + (ticked === 1 ? "" : "s") + " for " + email : "Tick records first";
+      btn.disabled = !ticked; if (altGo) altGo.disabled = !ticked || !altOk.checked;
+    }
+    function stop() { if (raf) cancelAnimationFrame(raf); raf = null; if (!done) ring.style.strokeDashoffset = C; }
+    function tick(now) {
+      var p = Math.min(1, (now - t0) / HOLD_MS); ring.style.strokeDashoffset = C * (1 - p);
+      if (p >= 1) { done = true; raf = null; var c = document.getElementById("confirm"); c.name = "confirm"; c.value = "hold"; form.submit(); return; }
+      raf = requestAnimationFrame(tick);
+    }
+    function start() { if (btn.disabled || raf || done) return; if (!form.reportValidity()) return; t0 = performance.now(); raf = requestAnimationFrame(tick); }
+    btn.addEventListener("pointerdown", function (e) { e.preventDefault(); start(); });
+    ["pointerup", "pointerleave", "pointercancel"].forEach(function (ev) { btn.addEventListener(ev, stop); });
+    btn.addEventListener("contextmenu", function (e) { e.preventDefault(); });
+    btn.addEventListener("keydown", function (e) { if ((e.key === " " || e.key === "Enter") && !e.repeat) { e.preventDefault(); start(); } });
+    btn.addEventListener("keyup", function (e) { if (e.key === " " || e.key === "Enter") stop(); });
+    btn.addEventListener("blur", stop);
+    acts.forEach(function (a) { a.addEventListener("change", refresh); });
+    if (altOk) altOk.addEventListener("change", refresh);
+    refresh();
+  })();
+  </script>
   </form>
   {% endif %}
   {% elif not searched and req.status in ("received", "verified") %}

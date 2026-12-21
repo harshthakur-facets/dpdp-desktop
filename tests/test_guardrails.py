@@ -77,7 +77,7 @@ def test_review_page_shows_the_warnings(client):
     client.post(f"/requests/{rid2}/verify", data={"method": "test"})
     client.post(f"/requests/{rid2}/discover")
     page = client.get(f"/requests/{rid2}").text
-    assert "Identity is not proven" in page and "Second approver" in page
+    assert "Nothing matched the address the request came from" in page and "a second approver" in page
 
 
 def test_name_left_in_redacted_text_is_flagged(client):

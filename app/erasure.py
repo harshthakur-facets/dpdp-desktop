@@ -111,7 +111,7 @@ def guard_status(conn, rid: int) -> dict:
 
 def approve(conn, rid: int, approver: str, prepared_by: str, typed_email: str = "",
             include_ids: list[int] | None = None, confirm_count: int | None = None,
-            reason: str = "", ack_gaps: bool = False, second_approver: str = "") -> None:
+            reason: str = "", ack_gaps: bool = False, second_approver: str = "", confirmed_by: str = "typed") -> None:
     """The final human click. Nothing is deleted until this succeeds, and only the ticked records can ever be."""
     req = db.get_request(conn, rid)
     _require(req, "discovered")
@@ -167,7 +167,7 @@ def approve(conn, rid: int, approver: str, prepared_by: str, typed_email: str = 
     db.audit(conn, rid, approver, "erasure_approved",
              {"plan": fp, "records": counts, "not_ticked": len(items) - len(chosen), "low_confidence_ticked": len(low_ticked),
               "weak_identity": g["weak_identity"], "reason": reason.strip()[:300] or None, "gaps_acknowledged": bool(g["gaps"]),
-              "second_approver": second or None})
+              "second_approver": second or None, "confirmed_by": confirmed_by})
     conn.commit()
 
 

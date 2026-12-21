@@ -29,8 +29,11 @@ Open http://127.0.0.1:8000 and leave Terminal open while you use it. Stop it wit
    HOLD, delete or redact per record). A look-up only shows the person what is held.
 3. **Mark identity checked**: say how you checked it is really her. This is needed before anything is held, deleted or
    handed over (approving an erasure, closing a look-up), never for searching. It can be done before or after the search.
-4. **Approve erasure**: tick the records, then type your name, her email and the number ticked. You can't approve your own request.
-5. **Erase (mock)**: takes her records out of active use and keeps a restricted copy for 1 year from when each was last processed (DPDP Rule 8(3)), redacts her out of the shared company note, holds the audit row until 2027-06-01 with her email replaced by a keyed hash, searches again to prove she's gone, and adds a hashed suppression entry.
+4. **Hold to erase**: tick the records and read the plain summary above the button (how many will be held, deleted and
+   redacted, and how many left untouched). Enter your name once (it is remembered for the day), then **press and hold the
+   red button for 2 seconds** (mouse, touch, or the Space or Enter key; releasing early cancels). Nothing is typed. If you
+   can't hold, "Confirm with a checkbox instead" does the same. You can't approve your own request.
+5. **Erase (mock)**: runs straight after the hold. It takes her records out of active use and keeps a restricted copy for 1 year from when each was last processed (DPDP Rule 8(3)), redacts her out of the shared company note, holds the audit row until 2027-06-01 with her email replaced by a keyed hash, searches again to prove she's gone, and adds a hashed suppression entry.
 6. **Close request**.
 
 **Reset mock HubSpot data** on the home page puts the fake data back.
@@ -384,6 +387,15 @@ shows the same chain for anything not acted on. To give the search more to go on
 address, the name on the From line is tried as a last resort.
 
 ## Guardrails (what the tool refuses to do on its own)
+
+The approval step is a press-and-hold button, not typed confirmation. The page shows the identity text only when an
+uncertain match is ticked (or nothing matched the sender's own address), and the second approver only above the bulk
+limit (`bulk_limit`, default 50, in settings). The backend refuses all of these the same way whatever the page shows:
+no approval without a recorded identity check, only ticked records are ever touched, the approver is a named person other
+than the operator, an uncertain match needs a written reason, gaps need acknowledging. The approval is recorded in the
+audit log with who approved and how it was confirmed (`hold`, `checkbox` or `typed`); the erase then re-searches and stops
+if anything changed.
+
 
 - **Uncertain plans need a written reason.** If nothing matched the sender's own address, or a person ticks an uncertain
   record, the approver must write how they confirmed it is the same person (at least 15 characters). It is kept in the audit log.

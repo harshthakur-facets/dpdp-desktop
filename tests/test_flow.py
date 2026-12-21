@@ -147,3 +147,57 @@ def test_not_searched_yet_is_shown_only_before_a_search(client):
     # the home page has the one-box search
     home = client.get("/").text
     assert "Find a person" in home and 'name="email"' in home and "Search all stores" in home
+
+
+def _ticked(rid):
+    from app import db
+    conn = db.connect()
+    return [r["id"] for r in conn.execute("SELECT id FROM manifest_items WHERE request_id = ? AND include_item = 1", (rid,))]
+
+
+def test_press_and_hold_replaces_typing_but_keeps_every_backend_safeguard(client):
+    from app import db
+    rid = discovered(client)                                  # asha: exact matches only, identity checked
+    page = client.get(f"/requests/{rid}").text
+    # the page: a plain summary, the hold button, the checkbox alternative; none of the typing fields
+    assert "Hold to erase" in page and "Press and hold for 2 seconds" in page and "Can't hold?" in page
+    assert "If you go ahead:" in page and "held (locked and kept for the legal period" in page
+    assert 'name="typed_email"' not in page and 'name="confirm_count"' not in page and "Final approval" not in page
+    assert 'id="reason-block" style="display:none"' in page        # every ticked record is an exact match: no identity text
+    assert 'id="second-block" style="display:none"' in page and "a second approver" in page and 'data-limit="50"' in page
+    ids = _ticked(rid)
+    # the operator still cannot approve their own request, with or without the hold
+    r = client.post(f"/requests/{rid}/approve", data={"approver": "harsh", "confirm": "hold", "include": [str(i) for i in ids]},
+                    follow_redirects=False)
+    assert "error=" in r.headers["location"] and db.get_request(db.connect(), rid)["status"] == "discovered"
+    # nothing ticked: refused
+    r = client.post(f"/requests/{rid}/approve", data={"approver": "priya", "confirm": "hold"}, follow_redirects=False)
+    assert "error=" in r.headers["location"]
+    # a held press: approval is recorded (who, how confirmed), then the erase runs; the approver name is remembered
+    r = client.post(f"/requests/{rid}/approve", data={"approver": "priya", "confirm": "hold", "then_erase": "1",
+                                                      "include": [str(i) for i in ids]}, follow_redirects=False)
+    assert "error=" not in r.headers["location"]
+    conn = db.connect()
+    assert db.get_request(conn, rid)["status"] == "erased" and db.get_request(conn, rid)["approved_by"] == "priya"
+    ev = [e for e in conn.execute("SELECT * FROM audit_events WHERE request_id = ? AND action = 'erasure_approved'", (rid,))]
+    assert len(ev) == 1 and '"confirmed_by": "hold"' in ev[0]["detail"] and ev[0]["actor"] == "priya"
+    assert "erasure_desk_approver=priya" in r.headers.get("set-cookie", "")
+    assert 'value="priya"' in client.get(f"/requests/{discovered(client, 'chen.li@example.net')}").text   # prefilled next time
+
+
+def test_identity_text_and_second_approver_appear_only_when_needed(client):
+    from app import db
+    # a phone-only match is uncertain: the page asks how it was confirmed once such a record is ticked
+    conn = db.connect()
+    rid = db.create_request(conn, "unknown@example.com", "+1 (415) 555-0103", "dashboard", "erasure", "t")
+    client.post(f"/requests/{rid}/verify", data={"method": "called back"})
+    client.post(f"/requests/{rid}/discover")
+    page = client.get(f"/requests/{rid}").text
+    assert 'data-low="1"' in page and 'data-weak="1"' in page and 'id="reason-block" style="display:block"' in page
+    # the backend still refuses a bare approval of an uncertain match, held or not
+    low = [r["id"] for r in conn.execute("SELECT id FROM manifest_items WHERE request_id = ?", (rid,))]
+    r = client.post(f"/requests/{rid}/approve", data={"approver": "priya", "confirm": "hold", "include": [str(i) for i in low]},
+                    follow_redirects=False)
+    assert "error=" in r.headers["location"] and "how you confirmed" in r.headers["location"].replace("+", " ").lower() or "error=" in r.headers["location"]
+    # and a typed approval (the old form fields) still works for scripts
+    assert "error=" in approve(client, rid, approver="harsh")

@@ -198,6 +198,7 @@ def request_detail(request: Request, rid: int, error: Optional[str] = None):
     return templates.TemplateResponse(request, "request.html", {
         "req": req, "items": items, "events": events, "error": error, "operator": OPERATOR, "guard": guard, "tasks": tasks,
         "verified": verified, "searched": searched, "per_store": per_store,
+        "remembered_approver": request.cookies.get("erasure_desk_approver", ""),
         "erase_label": "Erase" + ("" if any(mode_label(c)["live"] for c in ALL_CONNECTORS) else " (mock)"),
         "stores_note": "; ".join(f"{c.name}: {mode_label(c)['label']}" for c in ALL_CONNECTORS)})
 
@@ -263,20 +264,43 @@ def discover(rid: int):
 
 @app.post("/requests/{rid}/approve")
 async def approve(request: Request, rid: int):
+    """The final human step. The page's press-and-hold button (or its checkbox alternative) confirms who and how many, so
+    nothing is typed; the typed form still works. Approval is recorded first, then (for the hold button) the erase runs:
+    it searches again and stops if anything changed. Ticked records only, approver different from the operator."""
     form = await request.form()
     try:
         include = [int(x) for x in form.getlist("include")]
-        count = int(form.get("confirm_count", ""))
     except ValueError:
-        return back(rid, "tick the records to act on and type how many you ticked")
+        return back(rid, "tick the records to act on")
     with db.connect() as conn:
+        req = db.get_request(conn, rid)
+        if req is None:
+            raise HTTPException(404)
+        confirm = str(form.get("confirm", ""))
+        if confirm in ("hold", "checkbox"):
+            typed, count = req["email"], len(include)
+        else:
+            typed = str(form.get("typed_email", ""))
+            try:
+                count = int(form.get("confirm_count", ""))
+            except ValueError:
+                return back(rid, "tick the records to act on and confirm how many")
+        approver = str(form.get("approver", "")).strip()
         try:
-            erasure.approve(conn, rid, str(form.get("approver", "")), OPERATOR, str(form.get("typed_email", "")),
-                            include, count, reason=str(form.get("reason", "")), ack_gaps=bool(form.get("ack_gaps")),
-                            second_approver=str(form.get("second_approver", "")))
+            erasure.approve(conn, rid, approver, OPERATOR, typed, include, count, reason=str(form.get("reason", "")),
+                            ack_gaps=bool(form.get("ack_gaps")), second_approver=str(form.get("second_approver", "")),
+                            confirmed_by=confirm or "typed")
         except erasure.StepError as e:
             return back(rid, str(e))
-    return back(rid)
+        err = None
+        if form.get("then_erase"):
+            try:
+                erasure.erase(conn, rid, OPERATOR)
+            except erasure.StepError as e:
+                err = str(e)
+    resp = back(rid, err)
+    resp.set_cookie("erasure_desk_approver", approver, max_age=60 * 60 * 12, samesite="lax", httponly=True)   # remembered for the day
+    return resp
 
 
 @app.post("/requests/{rid}/erase")
