@@ -47,8 +47,18 @@
     .chip.held { background: #fbefff; color: #8250df; }
     .chip.done { background: #dafbe1; color: #1a7f37; }
     .chip.wait { background: #eaeef2; color: #59636e; }
-    details > summary { cursor: pointer; }
-    a { color: #0969da; }
+    .chip.risk { background: #ffebe9; color: #cf222e; }
+    .chip.done { border: 1px solid #4ac26b; } .chip.person { border: 1px solid #d4a72c; } .chip.risk { border: 1px solid #ff8182; }
+    .warn { background: #fff8c5; border: 1px solid #d4a72c; border-left: 6px solid #bf8700; padding: 8px 12px; border-radius: 8px; margin: 10px 0; }
+    .headline { font-size: 21px; margin: 4px 0 8px; line-height: 1.35; }
+    ul.effects { margin: 0 0 10px; padding-left: 20px; } ul.recs { list-style: none; margin: 0; padding: 0; }
+    li.rec { display: flex; gap: 12px; padding: 12px; border: 1px solid #eaeef2; border-left: 4px solid #4ac26b; border-radius: 8px; margin-bottom: 8px; }
+    li.rec.weak { border-left-color: #bf8700; background: #fffbea; }
+    li.rec > input { width: 22px; height: 22px; margin: 2px 0 0; flex: none; }
+    li.rec label { margin: 0; font-weight: 400; } li.rec label > span:not(.chip) { display: block; }
+    li.rec label > span.title { display: inline; font-weight: 700; }
+    li.rec label > span.where { font-size: 13px; color: #59636e; margin-top: 2px; }
+    .bad { color: #cf222e; } button.link { background: none; border: 0; padding: 0; color: #0969da; cursor: pointer; font-size: 14px; }
   </style>
 </head>
 <body>
@@ -57,12 +67,22 @@
   <strong><a href="/">Erasure Desk</a></strong>
   <a href="/" class="{{ 'on' if here == '/' or here.startswith('/requests') }}">Requests</a>
   <a href="/holds" class="{{ 'on' if here.startswith('/holds') }}">Held</a>
+  <a href="/data-map" class="{{ 'on' if here.startswith('/data-map') }}">Data map</a>
+  <a href="/audit" class="{{ 'on' if here.startswith('/audit') }}">Audit</a>
   <a href="/settings" class="{{ 'on' if here.startswith('/settings') }}">Settings</a>
   <details><summary>More</summary><div class="menu">
-    <a href="/data-map">Data map</a><a href="/vault">Locked vault</a><a href="/scans">Repo scans</a></div></details>
+    <a href="/vault">Locked vault</a><a href="/scans">Repo scans</a></div></details>
+  {% set me = signed_in() %}
+  {% if me %}<span style="margin-left:auto;font-size:14px">{{ me }} · <a href="/who?next={{ here }}" style="text-decoration:underline">not you?</a></span>
+  <style>header .tag { margin-left: 0 !important; }</style>{% endif %}
   {% set ml = mode_tag() %}
   <span class="tag {{ 'live' if ml.live else 'mock' }}">{{ ml.text }}</span>
 </header>
-<main>{% block content %}{% endblock %}</main>
+<main{% if here.startswith('/audit') %} style="max-width:1440px"{% endif %}>{% block content %}{% endblock %}</main>
+<script>/* times are stored in UTC; show them in this computer's time */
+document.querySelectorAll('time[data-local]').forEach(function (t) {
+  var d = new Date(t.dateTime);
+  if (!isNaN(d)) { t.title = t.dateTime + ' (UTC)'; t.textContent = d.toLocaleString(undefined, {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'}); }
+});</script>
 </body>
 </html>

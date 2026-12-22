@@ -1,89 +1,121 @@
 {% extends "base.html" %}
 {% block content %}
 <style>
-  .dm-filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 10px 0; }
-  .dm-filters input, .dm-filters select { width: auto; }
-  details.store { border: 1px solid #d0d7de; border-radius: 8px; margin: 8px 0; background: #fff; }
-  details.store > summary { cursor: pointer; padding: 10px 12px; display: grid; grid-template-columns: 2.2fr 1.3fr 2.4fr .9fr 1fr 1fr; gap: 10px; align-items: center; }
-  .dm-head { display: grid; grid-template-columns: 2.2fr 1.3fr 2.4fr .9fr 1fr 1fr; gap: 10px; padding: 4px 12px; font-size: 12px; color: #57606a; }
-  .dm-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; padding: 4px 12px 12px; }
-  .dm-cell { border: 1px solid #eaeef2; border-radius: 6px; padding: 8px; font-size: 13px; }
-  .dm-cell h4 { margin: 0 0 4px; font-size: 12px; color: #57606a; text-transform: uppercase; letter-spacing: .03em; }
-  .seg-v { border-left: 3px solid #1a7f37; padding-left: 6px; margin: 2px 0; }
-  .seg-i { border-left: 3px solid #bf8700; padding-left: 6px; margin: 2px 0; }
-  .seg-n { padding-left: 9px; margin: 2px 0; color: #24292f; }
-  .seg-u { border-left: 3px solid #cf222e; padding-left: 6px; margin: 2px 0; background: #fff5f5; }
+  .dm-tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 14px 0; }
+  .dm-tile { border: 1px solid #eaeef2; border-radius: 8px; padding: 10px 14px; }
+  .dm-tile b { display: block; font-size: 24px; line-height: 1.2; }
+  .dm-filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 14px; }
+  .dm-filters input, .dm-filters select { width: auto; font-size: 14px; padding: 7px 10px; }
+  .dm-filters label { margin: 0; font-weight: 400; font-size: 14px; }
+  .dm-filters label input { padding: 0; }
+  .dm-section { margin-bottom: 22px; }
+  .dm-section > h3 { font-size: 16px; margin: 0 0 6px; }
+  .dm-table { border: 1px solid #d0d7de; border-radius: 10px; background: #fff; overflow: hidden; }
+  details.store + details.store, details.store + p { border-top: 1px solid #eaeef2; }
+  details.store > summary, .dm-head { display: grid; grid-template-columns: 3fr 1.2fr 1.6fr 1.4fr; gap: 12px; padding: 10px 14px; align-items: center; }
+  details.store > summary { cursor: pointer; list-style: none; font-size: 14px; }
+  details.store > summary:hover, details.store[open] > summary { background: #f6f8fa; }
+  details.store > summary b::before { content: "▸ "; color: #59636e; }
+  details.store[open] > summary b::before { content: "▾ "; }
+  .dm-head { font-size: 12px; font-weight: 600; color: #59636e; border-bottom: 1px solid #d0d7de; padding-top: 7px; padding-bottom: 7px; }
+  .dm-bar { display: flex; height: 8px; border-radius: 4px; overflow: hidden; background: #eaeef2; }
+  .dm-bar i { display: block; } .dm-bar .v { background: #1a7f37; } .dm-bar .i { background: #bf8700; } .dm-bar .u { background: #cf222e; }
+  .dm-body { padding: 4px 14px 14px; border-top: 1px solid #eaeef2; }
+  .dm-body h4 { margin: 14px 0 4px; font-size: 14px; }
+  .dm-body dl { display: grid; grid-template-columns: 200px 1fr; gap: 0; margin: 0; }
+  .dm-body dt, .dm-body dd { margin: 0; padding: 6px 0; border-top: 1px solid #eaeef2; font-size: 14px; }
+  .dm-body dt { color: #59636e; padding-right: 10px; }
+  .seg-v { border-left: 3px solid #1a7f37; padding-left: 8px; margin: 2px 0; }
+  .seg-i { border-left: 3px solid #bf8700; padding-left: 8px; margin: 2px 0; }
+  .seg-n { padding-left: 11px; margin: 2px 0; }
+  .seg-u { border-left: 3px solid #cf222e; padding-left: 8px; margin: 2px 0; background: #fff5f5; }
   .tag { display: inline-block; border-radius: 10px; padding: 1px 8px; font-size: 12px; background: #eef1f4; }
   .c-v { background: #dafbe1; } .c-i { background: #fff8c5; } .c-u { background: #ffebe9; }
   .hidden { display: none; }
-  @media (max-width: 900px) { .dm-grid { grid-template-columns: 1fr; } details.store > summary, .dm-head { grid-template-columns: 1fr; } }
+  @media (max-width: 800px) { .dm-tiles { grid-template-columns: 1fr 1fr; } .dm-head { display: none; }
+    details.store > summary, .dm-body dl { grid-template-columns: 1fr; } }
 </style>
-<div class="card">
-  <h2>Data map</h2>
-  <p class="muted">Every place Facets may hold a person's data, from the repo audits, the triage list, the retention schedule v3 and the decisions so far.
-     Each fact carries a mark: <span class="tag c-v">verified</span> seen in code, config or stated by you ·
-     <span class="tag c-i">inferred</span> likely, not seen · <span class="tag c-u">unknown</span> needs an answer.
-     Edit <code>app/data_map.py</code> and change the letter when something is confirmed. Technical summary, not legal advice.</p>
-  <p>{{ stores|length }} stores · {{ stores|selectattr("connector")|selectattr("connector", "in", live)|list|length }} with a connector ·
-     <b>{{ totals.v }}</b> verified · <b>{{ totals.i }}</b> inferred · <b>{{ totals.u }}</b> unknown facts</p>
-  <div class="dm-filters">
-    <input id="dm-q" placeholder="Search anything (email, HubSpot, Mongo, prospects...)" style="width:280px">
-    <select id="dm-group"><option value="">All groups</option>{% for g in groups %}<option>{{ g }}</option>{% endfor %}</select>
-    <select id="dm-auto"><option value="">Deletion: any</option><option value="yes">Automatable (connector built)</option><option value="partial">Partly</option><option value="no">Not automatable yet</option></select>
-    <select id="dm-conf"><option value="">Marks: any</option><option value="u">Has unknowns</option><option value="clean">No unknowns</option></select>
-    <label><input type="checkbox" id="dm-open"> expand all</label>
-    <span id="dm-count" class="muted"></span>
+
+{% set sections = [("What it holds", ["owner", "categories", "subjects", "source", "flows"]),
+                   ("Law and retention", ["basis", "retention"]),
+                   ("Deletion and security", ["deletion", "copies", "region", "access"]),
+                   ("Next step", ["open"])] %}
+{% macro store(s) %}
+<details class="store" data-group="{{ s.group }}" data-auto="{{ s.auto }}" data-unk="{{ s.counts.u }}"
+         data-text="{{ (s.name ~ ' ' ~ s.group ~ ' ' ~ s.cells.values()|map(attribute='text')|join(' '))|lower }}">
+  <summary>
+    <div><b>{{ s.name }}</b></div>
+    <div>{% if s.auto == "yes" %}<span class="tag c-v">automatable</span>{% elif s.auto == "partial" %}<span class="tag c-i">partly</span>{% else %}<span class="tag c-u">manual</span>{% endif %}</div>
+    <div>{% if s.connector and s.connector in live %}{{ s.connector }} ({{ labels.get(s.connector, "mock") }}){% else %}<span class="muted">none yet</span>{% endif %}</div>
+    <div class="dm-bar" title="{{ s.counts.v }} verified, {{ s.counts.i }} inferred, {{ s.counts.u }} unknown">
+      {% set total = s.counts.v + s.counts.i + s.counts.u %}
+      {% for k in ("v", "i", "u") %}<i class="{{ k }}" style="width:{{ (100 * s.counts[k] / total)|round(2) }}%"></i>{% endfor %}
+    </div>
+  </summary>
+  <div class="dm-body">
+    {% for title, keys in sections %}
+    <h4>{{ title }}</h4>
+    <dl>
+      {% for key in keys %}{% set c = s.cells[key] %}
+      <dt>{{ c.label }}</dt>
+      <dd>{% for lv, text in c.segs %}<div class="seg-{{ lv }}" title="{{ {'v':'verified','i':'inferred','u':'unknown','n':'to do'}[lv] }}">{{ text }}</div>{% endfor %}</dd>
+      {% endfor %}
+    </dl>
+    {% endfor %}
   </div>
-  <div class="dm-head"><div>Store</div><div>Group</div><div>Retention (v3)</div><div>Deletion</div><div>Connector</div><div>Marks</div></div>
-  {% for s in stores if not s.parked %}
-  <details class="store" data-group="{{ s.group }}" data-auto="{{ s.auto }}" data-unk="{{ s.counts.u }}"
-           data-text="{{ (s.name ~ ' ' ~ s.group ~ ' ' ~ s.cells.values()|map(attribute='text')|join(' '))|lower }}">
-    <summary>
-      <div><b>{{ s.name }}</b></div>
-      <div class="muted">{{ s.group }}</div>
-      <div class="muted">{{ s.retention[:90] }}{% if s.retention|length > 90 %}…{% endif %}</div>
-      <div>{% if s.auto == "yes" %}<span class="tag c-v">automatable</span>{% elif s.auto == "partial" %}<span class="tag c-i">partly</span>{% else %}<span class="tag c-u">manual</span>{% endif %}</div>
-      <div>{% if s.connector and s.connector in live %}{{ s.connector }} ({{ labels.get(s.connector, "mock") }}){% else %}<span class="muted">none yet</span>{% endif %}</div>
-      <div><span class="tag c-v">{{ s.counts.v }}</span> <span class="tag c-i">{{ s.counts.i }}</span> <span class="tag c-u">{{ s.counts.u }}</span></div>
-    </summary>
-    <div class="dm-grid">
-      {% for key, label in fields %}{% set c = s.cells[key] %}
-      <div class="dm-cell"><h4>{{ label }}</h4>
-        {% for lv, text in c.segs %}<div class="seg-{{ lv }}" title="{{ {'v':'verified','i':'inferred','u':'unknown','n':'to do'}[lv] }}">{{ text }}</div>{% endfor %}
-      </div>
-      {% endfor %}
-    </div>
-  </details>
-  {% endfor %}
-  {% if stores|selectattr("parked")|list %}
-  <details style="margin-top:14px"><summary class="muted" style="cursor:pointer">Parked for now ({{ stores|selectattr("parked")|list|length }}): set aside, not deleted</summary>
-  {% for s in stores if s.parked %}
-  <details class="store" data-group="{{ s.group }}" data-auto="{{ s.auto }}" data-unk="{{ s.counts.u }}"
-           data-text="{{ (s.name ~ ' ' ~ s.group ~ ' ' ~ s.cells.values()|map(attribute='text')|join(' '))|lower }}">
-    <summary>
-      <div><b>{{ s.name }}</b></div>
-      <div class="muted">{{ s.group }}</div>
-      <div class="muted">{{ s.retention[:90] }}{% if s.retention|length > 90 %}…{% endif %}</div>
-      <div>{% if s.auto == "yes" %}<span class="tag c-v">automatable</span>{% elif s.auto == "partial" %}<span class="tag c-i">partly</span>{% else %}<span class="tag c-u">manual</span>{% endif %}</div>
-      <div>{% if s.connector and s.connector in live %}{{ s.connector }} ({{ labels.get(s.connector, "mock") }}){% else %}<span class="muted">none yet</span>{% endif %}</div>
-      <div><span class="tag c-v">{{ s.counts.v }}</span> <span class="tag c-i">{{ s.counts.i }}</span> <span class="tag c-u">{{ s.counts.u }}</span></div>
-    </summary>
-    <div class="dm-grid">
-      {% for key, label in fields %}{% set c = s.cells[key] %}
-      <div class="dm-cell"><h4>{{ label }}</h4>
-        {% for lv, text in c.segs %}<div class="seg-{{ lv }}" title="{{ {'v':'verified','i':'inferred','u':'unknown','n':'to do'}[lv] }}">{{ text }}</div>{% endfor %}
-      </div>
-      {% endfor %}
-    </div>
-  </details>
-  {% endfor %}
-  </details>
-  {% endif %}
-</div>
+</details>
+{% endmacro %}
+{% set head %}<div class="dm-head"><div>Store</div><div>Deletion</div><div>Connector</div><div>How much is confirmed</div></div>{% endset %}
+
 <div class="card">
-  <h3>Open decisions to research</h3>
-  <ul>{% for d in decisions %}<li>{{ d }}</li>{% endfor %}</ul>
+  <h1>Data map</h1>
+  <p class="muted">Where Facets may hold a person's data. Built from code audits, the repo triage and retention schedule v3.
+     Technical summary, not legal advice.</p>
+  {% set facts = totals.v + totals.i + totals.u %}
+  <div class="dm-tiles">
+    <div class="dm-tile"><b>{{ stores|length }}</b><span class="muted">data stores</span></div>
+    <div class="dm-tile"><b>{{ stores|selectattr("connector")|selectattr("connector", "in", live)|list|length }}</b><span class="muted">with a connector</span></div>
+    <div class="dm-tile"><b>{{ (100 * totals.v / facts)|round|int }}%</b><span class="muted">of facts verified</span></div>
+    <div class="dm-tile"><b>{{ totals.u }}</b><span class="muted">facts still unknown</span></div>
+  </div>
+  <p class="muted" style="margin:0"><span class="tag c-v">verified</span> seen in code or config, or confirmed by the owner &nbsp;
+     <span class="tag c-i">inferred</span> likely, not seen &nbsp; <span class="tag c-u">unknown</span> needs an answer</p>
 </div>
+
+<div class="card">
+  <details>
+    <summary style="cursor:pointer"><b>Open decisions ({{ decisions|length }})</b></summary>
+    <ol>{% for d in decisions %}<li>{{ d }}</li>{% endfor %}</ol>
+  </details>
+</div>
+
+<div class="dm-filters">
+  <input id="dm-q" placeholder="Search (email, HubSpot, Mongo...)" style="width:250px">
+  <select id="dm-group"><option value="">All areas</option>{% for g in groups %}<option>{{ g }}</option>{% endfor %}</select>
+  <select id="dm-auto"><option value="">Deletion: any</option><option value="yes">Automatable</option><option value="partial">Partly</option><option value="no">Manual</option></select>
+  <select id="dm-conf"><option value="">Confirmed: any</option><option value="u">Has unknowns</option><option value="clean">No unknowns</option></select>
+  <label><input type="checkbox" id="dm-open"> Expand all</label>
+  <span id="dm-count" class="muted"></span>
+</div>
+
+{% for g in groups %}{% set rows = stores|selectattr("group", "equalto", g)|rejectattr("parked")|list %}{% if rows %}
+<section class="dm-section">
+  <h3>{{ g }} <span class="muted">· {{ rows|length }}</span></h3>
+  <div class="dm-table">{{ head }}{% for s in rows %}{{ store(s) }}{% endfor %}</div>
+</section>
+{% endif %}{% endfor %}
+
+{% if stores|selectattr("parked")|list %}
+<details>
+  <summary class="muted" style="cursor:pointer">Parked for now ({{ stores|selectattr("parked")|list|length }}): set aside, not deleted</summary>
+  <div class="dm-table" style="margin-top:8px">
+  {% for s in stores if s.parked %}
+    {{ store(s) }}
+    {% if s.closed_note %}<p class="muted" style="margin:0;padding:8px 14px"><b>{{ s.name }}</b>: {{ s.closed_note }}</p>{% endif %}
+  {% endfor %}
+  </div>
+</details>
+{% endif %}
 <script>
 (function () {
   var q = document.getElementById("dm-q"), g = document.getElementById("dm-group"), a = document.getElementById("dm-auto"),
@@ -98,7 +130,10 @@
       r.classList.toggle("hidden", !ok);
       if (ok) { shown++; if (o.checked) r.setAttribute("open", ""); else r.removeAttribute("open"); }
     });
-    n.textContent = shown + " of " + rows.length + " shown";
+    document.querySelectorAll(".dm-section").forEach(function (sec) {
+      sec.classList.toggle("hidden", !sec.querySelector("details.store:not(.hidden)"));
+    });
+    n.textContent = shown + " of " + rows.length + " stores";
   }
   [q, g, a, c, o].forEach(function (el) { el.addEventListener("input", run); el.addEventListener("change", run); });
   run();
