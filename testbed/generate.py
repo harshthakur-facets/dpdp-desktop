@@ -71,7 +71,9 @@ class World:
     def reg(self, p, pointer, cls, rdate, fate="hold"):
         if p is None:
             return
-        if fate == "hold":
+        if fate == "hold" and pointer.startswith("praxis:") and cls == "personal_data":
+            p["owned"][pointer] = {"kind": "erase"}      # Praxis personal data is deleted at once, with no copy
+        elif fate == "hold":
             p["owned"][pointer] = {"kind": "hold", "until": self.until(cls, rdate), "class": cls}
         else:
             p["owned"][pointer] = {"kind": "untouched"}

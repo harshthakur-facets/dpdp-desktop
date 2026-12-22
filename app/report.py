@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from datetime import date
 
-from app import db
+from app import audit_view, db
 
 MANUAL_HELP = ("A person must do this one by hand in that system (no automatic connector, or the store is read-only here). "
                "Record when it was done.")
@@ -26,7 +26,6 @@ def build(conn, rid: int, today: date | None = None) -> dict:
         raise ValueError(f"no request {rid}")
     items = conn.execute("SELECT * FROM manifest_items WHERE request_id = ? ORDER BY store, record_type, pointer", (rid,)).fetchall()
     holds = {h["pointer"]: h for h in conn.execute("SELECT * FROM holds WHERE request_id = ?", (rid,))}
-    events = conn.execute("SELECT * FROM audit_events WHERE request_id = ? ORDER BY id", (rid,)).fetchall()
 
     def row(i):
         h = holds.get(i["pointer"])
@@ -66,7 +65,7 @@ def build(conn, rid: int, today: date | None = None) -> dict:
                     "open_point": req["needs_attention"]},
         "found": len(rows), "counts": {k: len(v) for k, v in sections.items()}, "sections": sections,
         "suppression_entries": suppression, "tasks": tasks, "search_notes": search_notes,
-        "audit": [{"at": e["at"], "actor": e["actor"], "action": e["action"], "detail": e["detail"]} for e in events],
+        "audit": audit_view.rows(conn, request=rid)[::-1],   # plain words, personal data masked
         "as_of": today.isoformat(),
     }
 
@@ -130,8 +129,11 @@ def to_markdown(rep: dict) -> str:
                                           ("Score", lambda r: r["score"]), ("How it was reached", lambda r: r["chain"])])]
     if rep.get("search_notes"):
         out += ["## What the search could not see", ""] + [f"- {n}" for n in rep["search_notes"]] + [""]
-    out += ["## Steps taken (audit log)", "", _table(rep["audit"], [("When (UTC)", lambda e: e["at"]), ("Who", lambda e: e["actor"]),
-                                                                  ("Action", lambda e: e["action"])])]
+    out += ["## Steps taken (audit log)", "", _table(rep["audit"], [
+        ("When (UTC)", lambda e: e["at"]), ("Who", lambda e: e["who"]), ("Action", lambda e: e["action_label"]),
+        ("What", lambda e: f"{e['what']} {e['record']}".strip()), ("Where", lambda e: e["store_name"]),
+        ("How", lambda e: e["how"]), ("Result", lambda e: e["result"]),
+        ("Why", lambda e: e["reason"]), ("Triggered by", lambda e: e["trigger"])]), ""]
     out += ["Backups are not edited; they expire on their normal schedule, and any restore must replay erasures first. "
             "Technical record, not legal advice.", ""]
     return "\n".join(out)

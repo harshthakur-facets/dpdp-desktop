@@ -69,6 +69,36 @@ class JsonMockConnector(Connector):
             return {}
         return {k: rec[k] for k in fields if k in rec and k not in INTERNAL_FIELDS}
 
+    def raw_records(self) -> dict:
+        return {f"{self.name}:{coll}/{r.get('id')}": r for coll, recs in self._load().items()
+                if not coll.startswith("_") and isinstance(recs, list) for r in recs if isinstance(r, dict)}
+
+    def versions(self, pointers: list[str]) -> dict:
+        data = self._load()
+        out = {}
+        for p in pointers:
+            rec = self._locate(data, p)
+            if rec is not None:
+                out[p] = self.content_stamp(rec)
+        return out
+
+    def can_vault(self, pointer: str) -> bool:
+        return "#" not in pointer
+
+    def snapshot(self, pointer: str):
+        """The record and every record in the store that points at it (an id field holding its id)."""
+        import copy
+        data = self._load()
+        rec = self._locate(data, pointer)
+        if rec is None:
+            return None
+        coll, rid = self._split(pointer)
+        linked = [{"collection": c2, "id": r.get("id"), "record": copy.deepcopy(r)}
+                  for c2, recs in data.items() if not c2.startswith("_") and isinstance(recs, list)
+                  for r in recs if isinstance(r, dict) and r is not rec
+                  and any(k.endswith("_id") and str(v) == str(rid) for k, v in r.items())]
+        return {"store": self.name, "pointer": pointer, "collection": coll, "record": copy.deepcopy(rec), "linked": linked}
+
     def lock(self, pointer: str, email: str, until: str) -> str:
         """Takes the record out of active use and keeps a restricted copy until `until` (DPDP Rule 8(3)).
         The data itself is kept as it is: it is exactly what the law makes us retain."""

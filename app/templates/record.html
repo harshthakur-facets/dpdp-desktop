@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="card">
+  <p class="muted" style="margin:0"><a href="/requests/{{ req.id }}">Back to the request</a></p>
+  <h1>{{ plain.kind }} in {{ plain.store }}</h1>
+  <p class="muted" style="margin:0 0 12px">{{ ref }} · read only</p>
+  {% if locked %}
+    <p class="note">Still in {{ plain.store }}, locked until <b>{{ locked.hold_until|nicedate }}</b>, then deleted. Its contents are not shown.</p>
+  {% elif problem %}
+    <p class="error">{{ problem }}</p>
+  {% elif not found %}
+    <p class="ok"><b>Not there.</b> {{ plain.store }} has no record with this ID now.</p>
+  {% else %}
+    <p class="note"><b>It is in {{ plain.store }} now.</b></p>
+    <table>{% for k, v in fields %}<tr><th style="width:30%">{{ k }}</th><td style="white-space:pre-wrap; overflow-wrap:anywhere">{{ v }}</td></tr>{% endfor %}</table>
+  {% endif %}
+</div>
+{% endblock %}

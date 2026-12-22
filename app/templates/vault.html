@@ -15,7 +15,7 @@
   {% if held %}
   <form method="post" action="/vault/request" class="row" style="flex-wrap:wrap">
     <select name="hold_id">{% for h in held %}<option value="{{ h.id }}">#{{ h.id }} {{ h.pointer }} ({{ h.retention_class }})</option>{% endfor %}</select>
-    <input name="requester" placeholder="your name" required style="width:130px">
+    <input name="requester" value="{{ signed_in() or '' }}" placeholder="your name" required style="width:130px">
     <input name="legal_basis" placeholder="legal basis, e.g. court order ref 123/2027" required style="width:280px">
     <input name="scope" placeholder="existence, or fields: email,company" required style="width:200px">
     <input name="hours" type="number" value="24" min="1" max="{{ max_hours }}" style="width:70px" title="hours of access">
@@ -44,7 +44,7 @@
           <button class="btn" name="decision" value="deny" style="background:#b42318">Deny</button>
         </form>
         {% elif v.status == "approved" %}
-        <form method="post" action="/vault/{{ v.id }}/read" class="row"><input name="reader" placeholder="requester name" required style="width:130px">
+        <form method="post" action="/vault/{{ v.id }}/read" class="row"><input name="reader" value="{{ signed_in() or '' }}" placeholder="requester name" required style="width:130px">
           <button class="btn">Open record</button></form>
         {% endif %}
       </td></tr>

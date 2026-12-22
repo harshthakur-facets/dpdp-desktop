@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="card" style="max-width:480px;margin:40px auto">
+  <h2>Who is using the desk?</h2>
+  <p class="muted">Your name goes on every step you take, in the audit trail.</p>
+  {% if error %}<p class="error">Type your own name.</p>{% endif %}
+  <form method="post" action="/who">
+    <input type="hidden" name="next" value="{{ next }}">
+    <label for="name">Your full name</label>
+    <input id="name" name="name" autocomplete="name" required minlength="2" maxlength="60" autofocus>
+    <p style="margin-bottom:0"><button class="btn">Continue</button></p>
+  </form>
+</section>
+{% endblock %}

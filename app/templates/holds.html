@@ -2,8 +2,10 @@
 {% block content %}
 <div class="card">
   <h2>Held records</h2>
-  <p class="muted">Records kept for a legal period. Each was locked down when its request was erased: the person's identity removed or replaced,
-     access restricted, and an end date set. When the end date passes, the timer deletes the record. Period starts from the record's own date.</p>
+  <p class="muted">Records kept for a legal period (DPDP Rule 8(3): a year from the record's own date; some classes longer). When a request
+     is erased, each held record is copied into the desk's encrypted vault, the copy is checked, and the record is removed from its store.
+     Only a vault approver can release a copy, and it is only ever shown, never put back. On the end date the timer destroys the copy.
+     A record a store cannot give up (for example one shared with another person) is held in place instead.</p>
   {% if request.query_params.get("ran") %}<p>Timer ran: {{ request.query_params.get("ran") }}</p>{% endif %}
   {% if request.query_params.get("error") %}<p class="error">{{ request.query_params.get("error") }}</p>{% endif %}
   {% if soon %}<p class="error"><b>{{ soon }} held record(s) will be deleted by the timer within 30 days.</b> If any is needed for a dispute or investigation, freeze or extend it now.</p>{% endif %}
@@ -12,11 +14,13 @@
 <div class="card">
   {% if holds %}
   <table>
-    <tr><th>Request</th><th>Record</th><th>Class and legal basis</th><th>Held on</th><th>Delete on</th><th>Status</th><th>Extend (legal hold)</th></tr>
+    <tr><th>Request</th><th>Record</th><th>Where it is kept</th><th>Class and legal basis</th><th>Held on</th><th>Delete on</th><th>Status</th><th>Extend (legal hold)</th></tr>
     {% for h in holds %}
     <tr><td><a href="/requests/{{ h.request_id }}">#{{ h.request_id }}</a></td><td><code>{{ h.pointer }}</code></td>
+        <td>{% if h.kept_in == "vault" %}<b>Vault</b> (encrypted){% if h.status == "held" %}<br><span class="muted">removed from {{ h.store|store }}; read only through a <a href="/vault">vault request</a></span>{% endif %}
+            {% else %}In {{ h.store|store }}{% if not h.restricted %}<br><span class="muted">cannot be locked there: still visible</span>{% endif %}{% endif %}</td>
         <td><b>{{ h.retention_class }}</b><br><span class="muted">{{ h.basis }}</span></td><td>{{ h.held_at[:10] }}</td>
-        <td>{{ h.hold_until }}{% if h.status == "held" and h.hold_until <= today %} <b>(due)</b>{% endif %}</td>
+        <td>{{ h.hold_until|nicedate }}{% if h.status == "held" and h.hold_until <= today %} <b>(due)</b>{% endif %}</td>
         <td>{{ h.status }}{% if h.deleted_at %} {{ h.deleted_at[:10] }}{% endif %}</td>
         <td>{% if h.status == "held" %}<form method="post" action="/holds/{{ h.id }}/extend" class="row">
           <input name="until" type="date" style="width:140px" required><input name="reason" placeholder="reason" style="width:130px" required>

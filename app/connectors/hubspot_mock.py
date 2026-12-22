@@ -152,6 +152,41 @@ class HubSpotMockConnector(Connector):
             return {}
         return {k: rec[k] for k in fields if k in rec and k not in {"restricted", "active", "keep_until"}}
 
+    def raw_records(self) -> dict:
+        data = self._load()
+        return {f"hubspot:{coll[:-1]}/{r['id']}": r for coll in ("contacts", "calls", "notes") for r in data.get(coll, [])}
+
+    def versions(self, pointers: list[str]) -> dict:
+        data = self._load()
+        out = {}
+        for p in pointers:
+            rtype, rid = p.split(":", 1)[1].split("/", 1)
+            coll = {"contact": "contacts", "call": "calls", "note": "notes"}.get(rtype)
+            rec = next((r for r in data.get(coll, []) if r["id"] == rid), None) if coll else None
+            if rec is not None:
+                out[p] = self.content_stamp(rec)
+        return out
+
+    def can_vault(self, pointer: str) -> bool:
+        return pointer.split(":", 1)[1].split("/", 1)[0] in ("contact", "call", "note")
+
+    def snapshot(self, pointer: str):
+        """The record, and for a contact its calls and notes, as they are now."""
+        import copy
+        data = self._load()
+        rtype, rid = pointer.split(":", 1)[1].split("/", 1)
+        coll = {"contact": "contacts", "call": "calls", "note": "notes"}[rtype]
+        rec = next((r for r in data[coll] if r["id"] == rid), None)
+        if rec is None:
+            return None
+        if coll == "contacts":
+            linked = [{"collection": c2, "id": r["id"], "record": copy.deepcopy(r)}
+                      for c2 in ("calls", "notes") for r in data.get(c2, []) if r.get("contact_id") == rid]
+        else:
+            linked = [{"collection": "contacts", "id": r["id"], "record": {"id": r["id"]}}
+                      for r in data.get("contacts", []) if r["id"] == rec.get("contact_id")]
+        return {"store": self.name, "pointer": pointer, "collection": coll, "record": copy.deepcopy(rec), "linked": linked}
+
     def lock(self, pointer: str, email: str, until: str) -> str:
         """Removes the record from active use (no sync, no outreach) and keeps a restricted copy until `until`."""
         data = self._load()
@@ -213,6 +248,9 @@ class HubSpotMockConnector(Connector):
             else:
                 del data[coll][i]
                 result = "deleted"
+                if coll == "contacts":   # as in HubSpot: a deleted contact leaves every list
+                    for lst in data.get("lists", []):
+                        lst["contact_ids"] = [c for c in lst.get("contact_ids", []) if c != rid]
             self._save(data)
             return result
         return "not_found"

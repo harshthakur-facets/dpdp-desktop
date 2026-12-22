@@ -76,6 +76,6 @@ def test_parked_stores_are_collapsed_not_deleted(client):
     from app.data_map import STORES
     assert any(s["parked"] and s["name"] == "Smartlead" for s in STORES)
     page = client.get("/data-map").text
-    assert "Parked for now (1)" in page and page.count('<details class="store"') == len(STORES)
+    assert "Parked for now (2)" in page and "Closed for now" in page and page.count('<details class="store"') == len(STORES)
     main, parked = page.split("Parked for now")
     assert "<b>Smartlead</b>" not in main and "<b>Smartlead</b>" in parked   # it sits inside the collapsed block

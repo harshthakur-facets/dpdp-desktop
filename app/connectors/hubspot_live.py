@@ -32,7 +32,7 @@ from typing import Optional
 
 import httpx
 
-from app.connectors.base import Connector, Finding, fingerprint
+from app.connectors.base import Connector, Finding, fingerprint, email_hint
 from app import settings
 from app.matching import _EMAIL_IN_TEXT, email_relation, extract_emails, mentions, redact_text, normalise, words
 
@@ -55,6 +55,15 @@ SEARCH_FIELDS = {**TEXT_FIELDS, "email": ["hs_email_subject"]}
 EMAIL_BODY_NOTE = ("the bodies of emails that are not linked to the person's contact cannot be searched through HubSpot's API "
                    "(only subjects can). Emails linked to the person are still found. Check HubSpot's own email search by hand.")
 # activity type (URL name) -> pointer name
+# Used for a vault copy only when HubSpot refuses to list a type's properties (no schema-read scope for it).
+STANDARD_PROPS = {
+    "calls": ["hs_timestamp", "hs_call_title", "hs_call_body", "hs_call_direction", "hs_call_duration", "hs_call_status"],
+    "notes": ["hs_timestamp", "hs_note_body", "hs_attachment_ids"],
+    "emails": ["hs_timestamp", "hs_email_subject", "hs_email_text", "hs_email_direction", "hs_email_status"],
+    "meetings": ["hs_timestamp", "hs_meeting_title", "hs_meeting_body", "hs_meeting_start_time", "hs_meeting_end_time"],
+    "tasks": ["hs_timestamp", "hs_task_subject", "hs_task_body", "hs_task_status", "hs_task_priority"],
+    "contacts": ["createdate", "lastmodifieddate", "lifecyclestage", "hs_lead_status", "notes_last_updated"],
+}
 ACTIVITIES = {"calls": "call", "notes": "note", "emails": "email", "meetings": "meeting", "tasks": "task"}
 PLURAL = {v: k for k, v in ACTIVITIES.items()}
 MAX_RETRIES = 5
@@ -390,7 +399,7 @@ class HubSpotLiveConnector(Connector):
 
     def _name_mentions(self, first: str, last: str) -> list[tuple[str, dict]]:
         """Notes that name the person (first and last name) but hold no email address and are not attached to anyone
-        else's contact. The weakest kind of match: always possible, never ticked."""
+        else's contact. The weakest kind of match: always a weak match."""
         first, last = first.strip(), last.strip()
         if len(first) < 2 or len(last) < 2:
             return []
@@ -464,7 +473,7 @@ class HubSpotLiveConnector(Connector):
                 matched_on=("secondary_email" if by_secondary else "email") if by_email
                 else "email_variant" if by_variant else "phone",
                 value_hash=fingerprint(email_n if by_email or by_variant else phone_n), retention_class="personal_data",
-                summary=("A +tag form of the same mailbox (possible match, not ticked): " if by_variant else "") + f"Contact record with {len(filled)} filled fields ({', '.join(filled)})",
+                summary=("A +tag form of the same mailbox (weak match, check it is theirs): " if by_variant else "") + f"Contact record with {len(filled)} filled fields ({', '.join(filled)})",
                 confidence="low" if cid in low else "high", record_date=p.get("lastmodifieddate")))
         # The number to look for in free text: the one given, else the one on a contact that holds the person's own address.
         text_phone = _digits(phone) if phone else ""
@@ -515,7 +524,7 @@ class HubSpotLiveConnector(Connector):
                 store=self.name, record_type=kind, pointer=f"hubspot:{kind}/{n['id']}",
                 matched_on="text_variant" if variant else "text",
                 value_hash=fingerprint(email_n), retention_class="personal_data",
-                summary=(f"{kind.title()} that mentions {what} (possible match, not ticked)"
+                summary=(f"{kind.title()} that mentions {what} (weak match, check it is theirs)"
                          if variant else f"{kind.title()} that mentions the person in its text"),
                 action="redact", confidence="low" if variant else "high",
                 record_date=n.get("properties", {}).get("hs_timestamp")))
@@ -544,13 +553,175 @@ class HubSpotLiveConnector(Connector):
             findings.append(Finding(
                 store=self.name, record_type=kind, pointer=ptr, matched_on="name_text",
                 value_hash=fingerprint(email_n), retention_class="personal_data",
-                summary="Note that names the person but holds no address or number (possible match, not ticked: another "
+                summary="Note that names the person but holds no address or number (weak match, check it is theirs: another "
                         "person may share the name; edit by hand if it is them)",
                 action="redact", confidence="low", record_date=n.get("properties", {}).get("hs_timestamp")))
         self._note(EMAIL_BODY_NOTE[0].upper() + EMAIL_BODY_NOTE[1:])
         self._note("HubSpot's recycling bin was not searched: its search cannot see archived records, so a contact or "
                    "activity deleted within the last 90 days may still be restorable there. Check it by hand.")
         return findings
+
+    def discover_weak(self, names: list, phone: Optional[str] = None) -> list[Finding]:
+        """A search started from a name or a phone number instead of an email. Every result is a POSSIBLE match, never
+        ticked: another person can share a name or a number. A contact found this way brings its own records (found by
+        its email, as an email search would), all marked possible."""
+        from app.jump import fold_name
+        hits: dict[str, tuple[dict, str]] = {}
+        for n in names:
+            ws = n.split()
+            if len(ws) < 2:
+                continue
+            want = sorted(fold_name(n))
+            for first, last in {(ws[0], " ".join(ws[1:])), (ws[-1], " ".join(ws[:-1]))}:
+                group = [{"filters": [{"propertyName": "firstname", "operator": "EQ", "value": first},
+                                      {"propertyName": "lastname", "operator": "EQ", "value": last}]}]
+                for r in self._search_groups("contacts", group, CONTACT_PROPS, optional=True, what="contacts by name"):
+                    p = r.get("properties", {})
+                    if sorted(fold_name(f"{p.get('firstname') or ''} {p.get('lastname') or ''}")) == want:
+                        hits.setdefault(str(r["id"]), (r, "name"))
+        digits = _digits(phone) if phone else ""
+        if digits:
+            try:
+                rows = self._search("contacts", [{"filters": [{"propertyName": "hs_searchable_calculated_phone_number",
+                                                               "operator": "CONTAINS_TOKEN", "value": digits}]}], CONTACT_PROPS)
+            except HubSpotError as e:
+                self._gap("contacts by phone", e)
+                rows = []
+            if len(rows) > settings.get("max_people"):
+                self._note(f"the phone number is on {len(rows)} contacts (a switchboard?), so it was not followed")
+            else:
+                for r in rows:
+                    hits.setdefault(str(r["id"]), (r, "phone"))
+        out: dict[str, Finding] = {}
+        # One contact matches: bring their calls, notes and so on too. Several: list the contacts only (following each
+        # one is slow and buries the plan), and say how to see the rest.
+        follow = len(hits) == 1
+        if len(hits) > 1:
+            self._note(f"{len(hits)} HubSpot contacts match: only the contacts are listed. Search by the right one's email "
+                       "to include their calls, notes and other records")
+        for cid, (r, via) in list(hits.items())[:self.NAME_LIMIT]:
+            p = r.get("properties", {})
+            own = (p.get("email") or "").strip().lower()
+            found = self.discover(own) if own and follow else []
+            if not any(f.pointer == f"hubspot:contact/{cid}" for f in found):
+                filled = sorted(k for k, v in p.items() if v and k not in SYSTEM_PROPS)
+                found.insert(0, Finding(store=self.name, record_type="contact", pointer=f"hubspot:contact/{cid}",
+                                        matched_on=via, value_hash=fingerprint(digits or cid), retention_class="personal_data",
+                                        summary=f"Contact record with {len(filled)} filled fields", action="delete",
+                                        record_date=p.get("lastmodifieddate")))
+            for f in found:
+                f.confidence = "low"
+                if f.pointer == f"hubspot:contact/{cid}":
+                    f.matched_on, f.hint = via, email_hint(own)
+                f.summary += f" (found by {via}: weak match, check it is theirs)"
+                out.setdefault(f.pointer, f)
+        if digits and len(hits) <= settings.get("max_people"):
+            for kind, n in self._phone_mentions(digits):
+                ptr = f"hubspot:{kind}/{n['id']}"
+                out.setdefault(ptr, Finding(store=self.name, record_type=kind, pointer=ptr, matched_on="phone_text",
+                                            value_hash=fingerprint(digits), retention_class="personal_data",
+                                            summary=f"{kind.title()} that holds the phone number (weak match, check it is theirs)",
+                                            action="redact", confidence="low",
+                                            record_date=n.get("properties", {}).get("hs_timestamp")))
+        for n in names:
+            ws = n.split()
+            for kind, r in (self._name_mentions(ws[0], " ".join(ws[1:])) if len(ws) >= 2 else []):
+                ptr = f"hubspot:{kind}/{r['id']}"
+                out.setdefault(ptr, Finding(store=self.name, record_type=kind, pointer=ptr, matched_on="name_text",
+                                            value_hash=fingerprint(n.lower()), retention_class="personal_data",
+                                            summary="Note that names the person but holds no address or number (possible "
+                                                    "match, not ticked)", action="redact", confidence="low",
+                                            record_date=r.get("properties", {}).get("hs_timestamp")))
+        return list(out.values())
+
+    def view(self, pointer: str):
+        kind, rid = self._split(pointer)
+        otype = "contacts" if kind == "contact" else PLURAL[kind]
+        props = self._batch_read(otype, [rid], self._all_props(otype)).get(str(rid))
+        return None if props is None else {k: v for k, v in props.items() if v not in (None, "")}
+
+    def web_link(self, pointer: str):
+        """Contacts have their own page. Calls, notes, emails and so on are shown on their contact's page. Only for the
+        real HubSpot (not the local dummy), in the account the desk is pointed at."""
+        portal = os.environ.get("ERASURE_DESK_HUBSPOT_SANDBOX_PORTAL_ID", "").strip()
+        base = os.environ.get("HUBSPOT_BASE_URL", "")
+        kind, rid = self._split(pointer)
+        if kind != "contact" or not portal or not rid.isdigit() or base.startswith(("http://127.0.0.1", "http://localhost")):
+            return None
+        return f"https://app.hubspot.com/contacts/{portal}/record/0-1/{rid}"
+
+    def detail_candidates(self, details: list) -> list:
+        """Contacts (and records named by ID) that may hold the details; app/details.py decides which really do.
+        Secret-looking values are never sent to HubSpot's search."""
+        from app.details import FIELDS, norm_key
+        groups, ids, texts = [], [], []
+        wanted = set(CONTACT_PROPS) | {"linkedin", "hs_linkedin_url", "city", "state", "country", "jobtitle", "company"}
+        known = set(self._all_props("contacts"))
+        for d in details:
+            key, value = d["key"], d.get("value")
+            if d.get("secret") or not value:
+                self._note("a secret-looking value was not sent to HubSpot's search (it is matched in the other stores only)")
+                continue
+            if key in ("id", "hubspotid", "contactid", "ticketid", "") and value.isdigit():
+                ids.append(value)
+            if key in ("company", "title", "city"):
+                for f in FIELDS[key]:
+                    if f in known:
+                        groups.append({"filters": [{"propertyName": f, "operator": "EQ", "value": value}]})
+            elif key == "url":
+                for f in FIELDS["url"]:
+                    if f in known:
+                        groups.append({"filters": [{"propertyName": f, "operator": "EQ", "value": value}]})
+                        wanted.add(f)
+            elif key == "name":
+                ws = value.split()
+                if len(ws) >= 2:
+                    groups.append({"filters": [{"propertyName": "firstname", "operator": "EQ", "value": ws[0]},
+                                               {"propertyName": "lastname", "operator": "EQ", "value": " ".join(ws[1:])}]})
+            elif key == "phone":
+                digits = _digits(value)
+                if digits:
+                    groups.append({"filters": [{"propertyName": "hs_searchable_calculated_phone_number",
+                                                "operator": "CONTAINS_TOKEN", "value": digits}]})
+            else:
+                prop = next((p for p in known if norm_key(p) == key), None) if key else None
+                if prop:
+                    groups.append({"filters": [{"propertyName": prop, "operator": "EQ", "value": value}]})
+                    wanted.add(prop)
+                elif not key:
+                    texts.append(value)
+        wanted = sorted(wanted & known | set(CONTACT_PROPS))
+        rows: dict = {}
+        try:
+            if groups:
+                for r in self._search_groups("contacts", groups, wanted, optional=True, what="contacts by detail"):
+                    rows[("contacts", str(r["id"]))] = r.get("properties", {})
+            for value in texts:   # HubSpot's own text search over a contact's main fields
+                data = self._request("POST", "/crm/v3/objects/contacts/search",
+                                     json={"query": value, "properties": wanted, "limit": 50}) or {}
+                for r in data.get("results", []):
+                    rows[("contacts", str(r["id"]))] = r.get("properties", {})
+            for otype in (["contacts"] + list(ACTIVITIES)) if ids else []:
+                for rid, props in self._batch_read(otype, ids, self._all_props(otype)).items():
+                    rows[(otype, rid)] = props
+        except HubSpotError as e:
+            self._gap("records by detail", e)
+        out = []
+        for (otype, rid), props in rows.items():
+            if props.get("erasure_desk_hold") == "true":
+                continue
+            kind = "contact" if otype == "contacts" else ACTIVITIES[otype]
+            owner = (props.get("email") or "").strip().lower()
+            if otype != "contacts":
+                linked = self._associated_ids_of(otype, rid, "contacts")
+                if len(linked) == 1:
+                    c = self._batch_read("contacts", linked, ["email"]).get(str(linked[0])) or {}
+                    owner = (c.get("email") or "").strip().lower()
+            out.append({"pointer": f"hubspot:{kind}/{rid}", "fields": {**props, "id": rid}, "owner": owner,
+                        "record_type": kind, "retention": "personal_data", "action": "delete",
+                        "date": props.get("lastmodifieddate") or props.get("hs_timestamp"),
+                        "summary": f"{kind.title()} record"})
+        return out
 
     def leftover_scan(self, email: str, phone: Optional[str] = None) -> list[str]:
         """Contacts by email (main or secondary) or phone and notes or tasks quoting the email, held ones included (the caller
@@ -593,6 +764,82 @@ class HubSpotLiveConnector(Connector):
                 if "returned 409" not in str(e):
                     raise
         self._props_ready = True
+
+    def versions(self, pointers: list[str]) -> dict:
+        """HubSpot's own last-modified date of each record, read in batches of 100."""
+        by_type: dict[str, list[str]] = {}
+        for p in pointers:
+            try:
+                kind, rid = self._split(p)
+            except ValueError:
+                continue
+            by_type.setdefault("contacts" if kind == "contact" else PLURAL[kind], []).append(rid)
+        out = {}
+        for otype, ids in by_type.items():
+            for rid, props in self._batch_read(otype, ids, ["lastmodifieddate", "hs_lastmodifieddate"]).items():
+                stamp = props.get("lastmodifieddate") or props.get("hs_lastmodifieddate")
+                if stamp:
+                    kind = "contact" if otype == "contacts" else ACTIVITIES[otype]
+                    out[f"hubspot:{kind}/{rid}"] = stamp
+        return out
+
+    def can_vault(self, pointer: str) -> bool:
+        """A contact, or an activity that belongs to at most one contact, can be moved into the vault and deleted here.
+        An activity shared with another contact stays (it is theirs too) and is held in place."""
+        try:
+            kind, rid = self._split(pointer)
+        except ValueError:
+            return False
+        if kind == "contact":
+            return True
+        return len(set(self._associated_ids_of(PLURAL[kind], rid, "contacts"))) <= 1
+
+    def _all_props(self, otype: str) -> list[str]:
+        cache = self.__dict__.setdefault("_prop_names", {})
+        if otype not in cache:
+            try:
+                cache[otype] = self._properties(otype)[0]
+            except HubSpotError:   # no schema-read scope for this type: the standard fields, and the copy says so
+                cache[otype] = sorted(set(STANDARD_PROPS.get(otype, [])) | set(TEXT_FIELDS.get(ACTIVITIES.get(otype, ""), []))
+                                      | set(CONTACT_PROPS if otype == "contacts" else []))
+                self.__dict__.setdefault("_props_partial", set()).add(otype)
+        return cache[otype]
+
+    def snapshot(self, pointer: str):
+        """Every property of the record as HubSpot has it now and, for a contact, every call, note, email, meeting and
+        task linked to it (all their properties); for an activity, the ids of the contacts and companies it belongs to."""
+        kind, rid = self._split(pointer)
+        otype = "contacts" if kind == "contact" else PLURAL[kind]
+        props = self._batch_read(otype, [rid], self._all_props(otype)).get(str(rid))
+        if props is None:
+            return None
+        linked = []
+        if kind == "contact":
+            for assoc in ACTIVITIES:
+                ids = self._associated_ids(rid, assoc)
+                if ids:
+                    recs = self._batch_read(assoc, ids, self._all_props(assoc))
+                    linked += [{"collection": assoc, "id": i, "record": recs[i]} for i in ids if i in recs]
+            links = {"companies": self._associated_ids(rid, "companies")}
+        else:
+            links = {t: self._associated_ids_of(otype, rid, t) for t in ("contacts", "companies")}
+        from app import minimise
+        if minimise.mode() == "minimal":   # the whitelist in app/minimise.py, in HubSpot's own property names
+            props = self._minimal_copy(otype, props)
+            linked = [{**l, "record": self._minimal_copy(l["collection"], l["record"])} for l in linked]
+        partial = sorted(self.__dict__.get("_props_partial", set()) & ({otype} | {l["collection"] for l in linked}))
+        return {"store": self.name, "pointer": pointer, "collection": otype, "record": props, "links": links,
+                "linked": linked, **({"reduced": True} if minimise.mode() == "minimal" else {}), **({"standard_fields_only": partial} if partial else {})}
+
+    @staticmethod
+    def _minimal_copy(otype: str, props: dict) -> dict:
+        from app import minimise
+        from app.connectors.praxis_mongo import pseudonym
+        keep = {LIVE_NAME.get(k, k) for k in minimise.KEEP.get(("hubspot", otype), set())} | {"hs_object_id", "createdate", "hs_timestamp"}
+        out = {k: v for k, v in props.items() if k in keep and k != "email"}
+        if otype == "contacts" and props.get("email"):
+            out["erasure_desk_email_hash"] = pseudonym(props["email"])
+        return out
 
     def can_lock(self, pointer: str) -> bool:
         """A contact can be tagged as held. Other records cannot be tagged in HubSpot: in minimal mode they are cut down to

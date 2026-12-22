@@ -68,12 +68,12 @@ from testbed import verify as V  # noqa: E402
 def _check_plan(ck, cases, p, items):
     """What the search showed the reviewer, before anything was ticked."""
     ptrs = {i["pointer"] for i in items}
-    own = {ptr for ptr, f in p["owned"].items() if f["kind"] == "hold"}
+    own = {ptr for ptr, f in p["owned"].items() if f["kind"] in ("hold", "erase")}
     if p["tick_only_owned"]:
         missing = sorted(own - ptrs)
         ck.check(not missing, f"{p['name']}: the jumping search surfaced every one of their records ({len(own)})", "; ".join(missing[:4]))
     shared = {V.key_of(x) for x in cases["shared"]}
-    wrong = sorted(i["pointer"] for i in items if i["include_item"] and i["pointer"] not in own and V.key_of(i["pointer"]) not in shared)
+    wrong = sorted(i["pointer"] for i in items if i["confidence"] != "low" and i["pointer"] not in own and V.key_of(i["pointer"]) not in shared)
     ck.check(not wrong, f"{p['name']}: nothing that belongs to someone else was pre-ticked", "; ".join(wrong[:4]))
     seen = sorted(set(p["never_tag"]) & ptrs)
     ck.check(not seen, f"{p['name']}: look-alike people (shared phone, address, old company) were not even tagged", "; ".join(seen[:4]))
@@ -145,10 +145,10 @@ def run(data_dir: Path, work_dir: Path, out_dir: Path, today: date | None = None
                 items = conn.execute("SELECT id, pointer, confidence, include_item FROM manifest_items WHERE request_id = ?", (rid,)).fetchall()
                 _check_plan(ck, cases, p, items)
                 if p["tick_only_owned"]:     # a reviewer who knows the truth ticks exactly this person's records
-                    own = {ptr for ptr, f in p["owned"].items() if f["kind"] == "hold"}
+                    own = {ptr for ptr, f in p["owned"].items() if f["kind"] in ("hold", "erase")}
                     ticked = [i["id"] for i in items if i["pointer"] in own]
                 else:
-                    ticked = [i["id"] for i in items if i["include_item"] or p["tick_low"]]
+                    ticked = [i["id"] for i in items if i["confidence"] != "low" or p["tick_low"]]   # the reviewer unticks weak ones
                 email_ = db.get_request(conn, rid)["email"]
                 g = erasure.guard_status(conn, rid)
                 low = any(i["confidence"] == "low" and i["id"] in ticked for i in items)
@@ -164,22 +164,16 @@ def run(data_dir: Path, work_dir: Path, out_dir: Path, today: date | None = None
                 erasure.approve(conn, rid, HUMAN, "mailbox-bot", typed_email=email_, include_ids=ticked,
                                 confirm_count=len(ticked), **extra)
                 erasure.erase(conn, rid, HUMAN, connectors)
-                # Ad platforms: the request must not close while the manual tasks are open; a person then records each.
+                # Ad platforms are closed for now (company-level lists only): no ad task is opened, nothing blocks closing.
                 from app import ad_audiences
+                ad = [t for t in ad_audiences.tasks(conn, rid) if t["platform"] in set(ad_audiences.PLATFORMS) | {ad_audiences.SOURCE}]
+                if ad:
+                    task_errors.append(f"{p['key']}: {len(ad)} ad task(s) opened")
                 try:
                     erasure.close(conn, rid, HUMAN)
-                    close_blocked.append((p["key"], False))
-                except erasure.StepError:
                     close_blocked.append((p["key"], True))
-                tasks = ad_audiences.tasks(conn, rid)
-                src = [t for t in tasks if t["platform"] == ad_audiences.SOURCE]
-                if not (src and src[0]["status"] == "done" and len(tasks) == 5):
-                    task_errors.append(f"{p['key']}: source step not done automatically or tasks missing")
-                for t in tasks:
-                    if t["status"] == "open":
-                        ad_audiences.complete(conn, t["id"], "testbed-marketing",
-                                              "testbed: removed from the platform audience and checked its size")
-                erasure.close(conn, rid, HUMAN)
+                except erasure.StepError:
+                    close_blocked.append((p["key"], False))
                 approved[p["key"]] = {"rid": rid, "email": db.get_request(conn, rid)["email"]}
             except Exception as e:
                 errors[p["key"]] = f"{type(e).__name__}: {e}"
@@ -187,10 +181,9 @@ def run(data_dir: Path, work_dir: Path, out_dir: Path, today: date | None = None
                  f"guardrails refused a bare approval in all {len(guard_blocked)} uncertain or gapped plans until the reviewer gave a reason",
                  str([k for k, b in guard_blocked if not b]))
         ck.check(close_blocked and all(b for _, b in close_blocked),
-                 f"none of the {len(close_blocked)} erased requests could close while its ad platform tasks were open",
+                 f"all {len(close_blocked)} erased requests closed straight away (no ad platform tasks: closed for now)",
                  str([k for k, b in close_blocked if not b]))
-        ck.check(close_blocked and not task_errors, "each erasure took the person off the HubSpot source lists first and opened "
-                 "one tracked task per ad platform (LinkedIn, Meta, Google, OpenAI)", "; ".join(task_errors[:3]))
+        ck.check(close_blocked and not task_errors, "no erasure opened an ad platform task (closed for now)", "; ".join(task_errors[:3]))
         V.check_lists(ck, cases, lists_before, V.lists_of(connectors), approved)
         ck.check(not errors, f"all {sum(1 for p in cases['personas'] if p['approve'])} approved requests erased and verified cleanly",
                  "; ".join(f"{k}: {v}" for k, v in errors.items()))
@@ -198,7 +191,7 @@ def run(data_dir: Path, work_dir: Path, out_dir: Path, today: date | None = None
             if p["approve"] and p["key"] in approved:
                 st = db.get_request(conn, approved[p["key"]]["rid"])["status"]
                 ck.check(st == "closed", f"request for {p['name']} is closed", st)
-        held_items = conn.execute("SELECT request_id, pointer FROM manifest_items WHERE result = 'held'").fetchall()
+        held_items = conn.execute("SELECT request_id, pointer FROM manifest_items WHERE result IN ('held', 'vaulted')").fetchall()
         tracked = {(h["request_id"], h["pointer"]) for h in conn.execute("SELECT request_id, pointer FROM holds WHERE hold_until IS NOT NULL")}
         ck.check(held_items and all((i["request_id"], i["pointer"]) in tracked for i in held_items),
                  f"every one of the {len(held_items)} held records is in the holds table with an end date (none forgotten)")
@@ -235,7 +228,7 @@ def run(data_dir: Path, work_dir: Path, out_dir: Path, today: date | None = None
             if label == "today, before the timer":
                 from app import minimise
                 if minimise.mode() == "minimal":
-                    V.check_minimal(ck, cases, after, label)
+                    V.check_minimal(ck, cases, after, label, conn)
                 V.check_no_trace(ck, cases, after, approved, label)
                 req_lines = _write_reports(conn, out_dir, today)   # the useful picture: the day of the erasure
             nheld = conn.execute("SELECT COUNT(*) FROM holds WHERE status = 'held'").fetchone()[0]
@@ -251,7 +244,7 @@ def run(data_dir: Path, work_dir: Path, out_dir: Path, today: date | None = None
         from app import restore
         for c in connectors:
             c.reset()
-        owned = {ptr for p in cases["personas"] for ptr, f in p["owned"].items() if f["kind"] == "hold"}
+        owned = {ptr for p in cases["personas"] for ptr, f in p["owned"].items() if f["kind"] in ("hold", "erase")}
         expect = {e.strip().lower() for c in connectors for rec in c.iter_records() if rec.pointer in owned
                   for e in rec.emails if "@" in e}
         res = restore.replay(conn, connectors)

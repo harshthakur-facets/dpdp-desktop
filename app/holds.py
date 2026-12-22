@@ -1,7 +1,8 @@
 """Records held for a legal period: the timer that deletes them when the period ends, and extensions.
 
-A held record has been locked down already (identity replaced, access restricted, end date set) by erase().
-run_due() is the clock: when hold_until passes, the record is deleted and the deletion is audited.
+A held record is either in the desk's encrypted vault (kept_in = 'vault': erase() copied it there and removed it from its
+store) or, where a store cannot give it up, locked down in place. run_due() is the clock: when hold_until passes, the
+vault copy is destroyed (or the in-place record deleted) and that is audited. Frozen holds are never touched.
 extend() is how counsel puts a longer hold on a record (dispute, investigation); it is audited with a reason.
 """
 
@@ -21,6 +22,15 @@ def run_due(conn, connectors=None, today: date | None = None) -> dict:
     for h in due:
         if h["frozen_reason"]:   # a dispute or investigation: the timer must not delete it
             counts["frozen"] += 1
+            continue
+        if h["kept_in"] == "vault":   # the record left its store when it was held: its date ends the vault copy
+            from app import vault
+            if h["vault_copy_id"]:
+                vault.destroy(conn, h["vault_copy_id"])
+            conn.execute("UPDATE holds SET status = 'deleted', deleted_at = ? WHERE id = ?", (db.now(), h["id"]))
+            db.audit(conn, h["request_id"], "hold-timer", "hold_expired_deleted",
+                     {"pointer": h["pointer"], "class": h["retention_class"], "result": "vault copy destroyed"})
+            counts["deleted"] += 1
             continue
         c = connectors.get(h["store"])
         if c is None or not c.can_erase:

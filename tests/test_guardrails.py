@@ -29,16 +29,17 @@ def test_strong_plan_needs_no_extra_proof(client):
     erasure.approve(conn, rid, "priya", "preparer", "asha.rao@example.com", ids, len(ids))
 
 
-def test_uncertain_plan_needs_a_written_reason(client):
+def test_uncertain_plan_needs_a_written_reason(client, monkeypatch):
+    monkeypatch.setattr("app.erasure.MIN_REASON", 15)   # the written note switched on
     conn = db.connect()
     rid = db.create_request(conn, "unknown@example.com", "+1 (415) 555-0103", "dashboard", "erasure", "preparer")
     erasure.verify_identity(conn, rid, "preparer", "test")
     run_discovery(conn, rid, "preparer")
     ids = _ids(conn, rid, low=True)
     assert erasure.guard_status(conn, rid)["weak_identity"] is True
-    with pytest.raises(erasure.StepError, match="how you confirmed"):
+    with pytest.raises(erasure.StepError, match="say how you checked"):
         erasure.approve(conn, rid, "priya", "preparer", "unknown@example.com", ids, len(ids))
-    with pytest.raises(erasure.StepError, match="how you confirmed"):
+    with pytest.raises(erasure.StepError, match="say how you checked"):
         erasure.approve(conn, rid, "priya", "preparer", "unknown@example.com", ids, len(ids), reason="ok")
     erasure.approve(conn, rid, "priya", "preparer", "unknown@example.com", ids, len(ids), reason="called the number on file and checked ID")
     ev = conn.execute("SELECT detail FROM audit_events WHERE action = 'erasure_approved'").fetchone()["detail"]
@@ -77,7 +78,7 @@ def test_review_page_shows_the_warnings(client):
     client.post(f"/requests/{rid2}/verify", data={"method": "test"})
     client.post(f"/requests/{rid2}/discover")
     page = client.get(f"/requests/{rid2}").text
-    assert "Nothing matched the address the request came from" in page and "a second approver" in page
+    assert "may not be theirs" in page and "a second approver" in page
 
 
 def test_name_left_in_redacted_text_is_flagged(client):
@@ -153,7 +154,7 @@ def test_settings_have_hard_limits(monkeypatch, tmp_path):
     assert settings.load()["max_jumps"] == 3
     monkeypatch.setenv("ERASURE_DESK_MAX_JUMPS", "4")
     assert settings.load()["max_jumps"] == 4
-    for name, bad in (("MAX_JUMPS", "0"), ("MAX_JUMPS", "99"), ("BULK_LIMIT", "0"), ("MIN_REASON", "2"), ("MAX_PEOPLE", "x")):
+    for name, bad in (("MAX_JUMPS", "0"), ("MAX_JUMPS", "99"), ("BULK_LIMIT", "0"), ("MIN_REASON", "-1"), ("MAX_PEOPLE", "x")):
         monkeypatch.setenv(f"ERASURE_DESK_{name}", bad)
         with pytest.raises(settings.SettingsError):
             settings.load()

@@ -393,8 +393,14 @@ def wipe(hs: HS, engagements_only: bool = False) -> None:
             continue
         by_type.setdefault(_typ(key), []).append(rid)
     for typ, rids in by_type.items():
+        # Only archive records that still exist: HubSpot answers 204 to a batch archive that names an already-archived
+        # record but then archives nothing in that batch, which left whole generations of seed copies behind.
+        live = []
         for i in range(0, len(rids), 100):
-            hs.req("POST", f"/crm/v3/objects/{typ}/batch/archive", {"inputs": [{"id": r} for r in rids[i:i + 100]]})
+            res = hs.req("POST", f"/crm/v3/objects/{typ}/batch/read", {"inputs": [{"id": r} for r in rids[i:i + 100]]})
+            live += [str(x["id"]) for x in res.get("results", [])]
+        for i in range(0, len(live), 100):
+            hs.req("POST", f"/crm/v3/objects/{typ}/batch/archive", {"inputs": [{"id": r} for r in live[i:i + 100]]})
     if engagements_only:
         st["ids"] = {k: v for k, v in st["ids"].items() if k.startswith("c_")}
         st["archived"] = [k for k in st["archived"] if k.startswith("c_")]

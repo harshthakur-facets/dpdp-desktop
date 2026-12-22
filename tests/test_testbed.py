@@ -15,7 +15,9 @@ def result(tmp_path_factory):
     root = tmp_path_factory.mktemp("tb")
     import app.db as db
     old = db.DB_PATH
-    res = run(root / "data", root / "work", root / "out", say=lambda *_: None)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("app.erasure.MIN_REASON", 15)   # the written note switched on: the test bed checks that guardrail too
+        res = run(root / "data", root / "work", root / "out", say=lambda *_: None)
     db.DB_PATH = old
     res["root"] = root
     return res
@@ -106,6 +108,7 @@ def test_tricky_emails(tmp_path):
 
 
 def test_testbed_passes_with_minimal_held_copies(tmp_path, monkeypatch):
+    monkeypatch.setattr("app.erasure.MIN_REASON", 15)   # the written note switched on
     monkeypatch.setenv("ERASURE_DESK_HELD_COPY", "minimal")
     import app.db as db
     old = db.DB_PATH

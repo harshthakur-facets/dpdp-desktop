@@ -2,7 +2,7 @@
 
 exact : same address, ignoring upper/lower case and spaces.
 plus  : the same mailbox written with a +tag (asha+news@x.com and asha@x.com). Probably the same person, so it is
-        planned as a LOW confidence match: unticked until a human decides.
+        planned as a LOW confidence match: labelled weak so a human can untick it.
 """
 
 from __future__ import annotations

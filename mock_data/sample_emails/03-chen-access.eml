@@ -1,7 +1,0 @@
-Message-ID: <SAMPLE>
-Authentication-Results: mx.google.com; dkim=pass header.i=@example.net header.s=k1; spf=pass smtp.mailfrom=chen.li@example.net; dmarc=pass (p=NONE) header.from=example.net
-From: Chen Li <chen.li@example.net>
-To: dpo@facets.cloud
-Subject: What data do you have on me?
-
-Hello, could you tell me what data you have about me? You can reach me on +1 (415) 555-0103.

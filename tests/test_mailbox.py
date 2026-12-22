@@ -29,7 +29,7 @@ def test_whole_inbox_is_prepared_automatically_but_nothing_is_deleted(client):
 
     asha = r["asha.rao@example.com"]       # clear, authenticated erasure: fully prepared, then it WAITS
     assert asha["status"] == "discovered" and "ready for your approval" in asha["needs_attention"]
-    assert "15 to hold" in asha["needs_attention"] and "uncertain" not in asha["needs_attention"]
+    assert "8 to hold" in asha["needs_attention"] and "7 to delete" in asha["needs_attention"] and "uncertain" not in asha["needs_attention"]
     assert len(ALL_CONNECTORS[0].discover("asha.rao@example.com")) == 4        # nothing deleted
     actions = {e["action"] for e in conn.execute("SELECT action FROM audit_events WHERE request_id = ?", (asha["id"],))}
     assert "erasure_approved" not in actions and "erase_ran" not in actions
@@ -57,7 +57,7 @@ def test_human_approval_finishes_what_the_mailbox_prepared(client):
     conn = db.connect()
     assert db.get_request(conn, asha["id"])["status"] == "closed"
     assert ALL_CONNECTORS[0].discover("asha.rao@example.com") == []
-    assert conn.execute("SELECT COUNT(*) FROM holds WHERE status = 'held'").fetchone()[0] == 15
+    assert conn.execute("SELECT COUNT(*) FROM holds WHERE status = 'held'").fetchone()[0] == 8
     fresh()
 
 

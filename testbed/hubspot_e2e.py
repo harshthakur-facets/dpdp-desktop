@@ -178,7 +178,7 @@ def run(quick: bool = False, chaos: float = 0.0, strict_tokens: bool = False, bu
                 continue
             items = conn.execute("SELECT * FROM manifest_items WHERE request_id = ?", (rid,)).fetchall()
             ptrs = {i["pointer"]: dict(i) for i in items}
-            ticked = [i["id"] for i in items if i["include_item"]]
+            ticked = [i["id"] for i in items if i["confidence"] != "low"]   # the reviewer unticks the weak ones
             cid = expect[who]["contact"]
             ck.check(f"hubspot:contact/{cid}" in ptrs and ptrs[f"hubspot:contact/{cid}"]["include_item"] == 1,
                      f"{who}: their contact was found and pre-ticked", ", ".join(sorted(ptrs))[:200])
@@ -191,8 +191,8 @@ def run(quick: bool = False, chaos: float = 0.0, strict_tokens: bool = False, bu
                          ptrs.get("hubspot:task/3002", {}).get("action") == "redact",
                          "asha: the company note and owner task are planned as redact, not delete")
                 low = ptrs.get("hubspot:contact/102")
-                ck.check(low is not None and low["confidence"] == "low" and low["include_item"] == 0,
-                         "asha: Bhavin (same phone) is shown as a possible match but NOT ticked")
+                ck.check(low is not None and low["confidence"] == "low" and low["include_item"] == 1,
+                         "asha: Bhavin (same phone) is shown as a weak match, ticked until the reviewer unticks him")
                 ck.check("hubspot:note/3003" not in ptrs, "asha: Dina's note that names 'Asha' without her address is not touched")
                 ck.check(not any(p.startswith(("hubspot:compan", "hubspot:deal")) for p in ptrs),
                          "asha: the company and deal records are not in the plan (company data)")
@@ -211,14 +211,26 @@ def run(quick: bool = False, chaos: float = 0.0, strict_tokens: bool = False, bu
             ck.check(db.get_request(conn, rid)["status"] == "erased", f"{who}: erase ran and the re-check found nothing left "
                      f"({', '.join(f'{k} {v}' for k, v in sorted(counts.items()))})")
             after = objs()
-            contact = after["contacts"].get(cid, {}).get("properties", {})
-            ck.check(contact.get("erasure_desk_hold") == "true" and contact.get("erasure_desk_hold_until"),
-                     f"{who}: contact is held (tagged with the hold end date)", str(contact)[:120])
+            from app import vault as _vault
+            held_rows = {r["pointer"]: r for r in conn.execute("SELECT * FROM holds WHERE request_id = ?", (rid,))}
+            h = held_rows.get(f"hubspot:contact/{cid}")
+            copy = _vault.get(conn, h["vault_copy_id"]) if h is not None and h["vault_copy_id"] else {}
+            ck.check(cid not in after["contacts"] and h is not None and h["kept_in"] == "vault"
+                     and case["email"].lower() in ((copy.get("record") or {}).get("email", "") + ";"
+                                                   + ((copy.get("record") or {}).get("hs_additional_emails") or "")).lower(),
+                     f"{who}: contact moved to the vault (encrypted copy decrypts, whole record) and permanently deleted "
+                     "from HubSpot", str(sorted((copy.get("record") or {}).keys()))[:120])
+            ck.check(all(r["kept_in"] == "vault" for r in held_rows.values()),
+                     f"{who}: every held record is in the vault, none left in HubSpot",
+                     ", ".join(p for p, r in held_rows.items() if r["kept_in"] != "vault"))
             from app import ad_audiences
             open_tasks = {t["platform"] for t in ad_audiences.tasks(conn, rid) if t["status"] == "open"}
-            ck.check("hubspot_optout" in open_tasks, f"{who}: the email opt-out (read-only in HubSpot) is a tracked task for "
-                     "a person, and the request cannot close until it is recorded", str(sorted(open_tasks)))
-            allowed = {f"contacts/{cid}"} | expect[who]["redacted"]
+            ck.check("hubspot_optout" not in open_tasks, f"{who}: no email opt-out task: the contact itself is gone",
+                     str(sorted(open_tasks)))
+            from app.connectors.hubspot_live import PLURAL as _PL
+            moved = {("contacts" if k == "contact" else _PL[k]) + "/" + i
+                     for k, i in (p.split(":", 1)[1].split("/", 1) for p in held_rows)}
+            allowed = {f"contacts/{cid}"} | expect[who]["redacted"] | moved
             stray = _changed(before, after) - allowed
             ck.check(not stray, f"{who}: no other record in HubSpot changed", ", ".join(sorted(stray))[:200])
             for ref in sorted(expect[who]["redacted"])[:3]:
@@ -285,8 +297,10 @@ def run(quick: bool = False, chaos: float = 0.0, strict_tokens: bool = False, bu
             if binned:
                 ck.limit("asha: her calls and task sit in the recycling bin", f"{', '.join(binned)}: HubSpot empties it "
                          "after up to 90 days; there is no API to empty it sooner")
-            gone_with = [f"{t}/{i}" for t, i in (("notes", "3000"), ("emails", "2101"), ("meetings", "2201")) if i not in after[t]]
-            ck.check(len(gone_with) == 3, "asha: her linked note, email and meeting went with the contact", ", ".join(gone_with))
+            gone_with = [f"{t}/{i}" for t, i in (("notes", "3000"), ("emails", "2101"), ("meetings", "2201"))
+                         if i not in after[t] or after[t][i]["archived"]]
+            ck.check(len(gone_with) == 3, "asha: her linked note, email and meeting are out of HubSpot (moved to the vault "
+                     "before the contact)", ", ".join(gone_with))
             ck.check("3001" in after["notes"] and "7001" in after["companies"] and "8001" in after["deals"],
                      "asha: the company, its (redacted) note and the deal are still there")
         allowed = {f"contacts/{expect[w]['contact']}" for w in order}
@@ -361,7 +375,7 @@ def run_minimal(min_interval: float = 0.25, out_dir: Path | None = None) -> Chec
             erasure.verify_identity(conn, rid, "e2e", "replied from the same address")
             run_discovery(conn, rid, "e2e", [live()])
             items = conn.execute("SELECT * FROM manifest_items WHERE request_id = ?", (rid,)).fetchall()
-            ticked = [i["id"] for i in items if i["include_item"]]
+            ticked = [i["id"] for i in items if i["confidence"] != "low"]   # the reviewer unticks the weak ones
             try:
                 erasure.approve(conn, rid, "priya", "e2e", case["email"], include_ids=ticked, confirm_count=len(ticked),
                                 ack_gaps=True, second_approver="arun", reason="checked with the requester by phone")
@@ -372,25 +386,33 @@ def run_minimal(min_interval: float = 0.25, out_dir: Path | None = None) -> Chec
             ck.check(db.get_request(conn, rid)["status"] == "erased",
                      f"{who}: erase ran and the re-check found nothing left ({', '.join(f'{k} {v}' for k, v in sorted(counts.items()))})")
             after = objs()
-            props = {k: v for k, v in after["contacts"][cid]["properties"].items() if v not in (None, "")}
+            from app import vault as _vault
+            held_rows = {r["pointer"]: r for r in conn.execute("SELECT * FROM holds WHERE request_id = ?", (rid,))}
+            hc = held_rows.get(f"hubspot:contact/{cid}")
+            props = _vault.get(conn, hc["vault_copy_id"])["record"] if hc is not None and hc["vault_copy_id"] else {}
+            props = {k: v for k, v in props.items() if v not in (None, "")}
             extra = sorted(set(props) - contact_keep)
-            ck.check(not extra, f"{who}: the held contact keeps only its id, dates, opt-out, hold tags and the email hash",
+            ck.check(cid not in after["contacts"], f"{who}: the contact is gone from HubSpot (moved to the vault)")
+            ck.check(props and not extra, f"{who}: the vault copy of the contact keeps only its id, dates and the email hash",
                      ", ".join(extra))
             main = (before["contacts"][cid]["properties"].get("email") or "").lower()
             ck.check(props.get("erasure_desk_email_hash") == pseudonym(main) and "@" not in json.dumps(props),
-                     f"{who}: no address is left on the contact, only a keyed hash of the main one", str(props)[:160])
-            ck.check(props.get("erasure_desk_hold") == "true", f"{who}: the contact is still tagged as held")
+                     f"{who}: no address is in the vault copy, only a keyed hash of the main one", str(props)[:160])
             bad = []
             for ref in sorted(owned):
                 t, i = ref.split("/")
-                left = {k: v for k, v in after[t][i]["properties"].items() if v not in (None, "") and k not in system}
+                hr = held_rows.get(f"hubspot:{t[:-1]}/{i}")
+                rec = _vault.get(conn, hr["vault_copy_id"])["record"] if hr is not None and hr["vault_copy_id"] else {"missing": 1}
+                left = {k: v for k, v in rec.items() if v not in (None, "") and k not in system}
                 if set(left) - {"hs_timestamp"}:
                     bad.append(f"{ref}: {sorted(left)}")
-            ck.check(not bad, f"{who}: each linked activity keeps only its date (content, numbers and titles cut)", "; ".join(bad[:3]))
-            held = {r["pointer"] for r in conn.execute("SELECT pointer FROM holds WHERE request_id = ?", (rid,))}
+                if i in after[t] and not after[t][i].get("archived"):
+                    bad.append(f"{ref}: still in HubSpot")
+            ck.check(not bad, f"{who}: each linked activity is removed from HubSpot and its vault copy keeps only its date",
+                     "; ".join(bad[:3]))
             want = {f"hubspot:contact/{cid}"} | {f"hubspot:{t[:-1]}/{i}" for t, i in (r.split("/") for r in owned)}
-            ck.check(want <= held, f"{who}: the contact and its {len(owned)} activities are held and tracked by the timer",
-                     ", ".join(sorted(want - held)))
+            ck.check(want <= set(held_rows), f"{who}: the contact and its {len(owned)} activities are held and tracked by the timer",
+                     ", ".join(sorted(want - set(held_rows))))
             for ref in sorted(redacted):
                 t, i = ref.split("/")
                 text = json.dumps(after[t][i]["properties"])
@@ -401,12 +423,9 @@ def run_minimal(min_interval: float = 0.25, out_dir: Path | None = None) -> Chec
         ck.check(not _changed(start, objs()) & {"contacts/102", "contacts/103"}, "Bhavin and Dina are untouched")
         # The hold timer: everything here is past its year, so it is all deleted.
         out = holds.run_due(conn, [live()], date(2028, 1, 1))
-        after = objs()
-        ck.check(all(c not in after["contacts"] for c in ("101", "106")), f"hold timer: both held contacts are permanently "
-                 f"deleted ({out['deleted']} held records)")
-        ck.limit("minimal mode: HubSpot's blocklist does not get the address", "the email is cleared when the copy is cut, so "
-                 "HubSpot's GDPR delete a year later has no address to blocklist; the Desk's suppression list keeps a hash. "
-                 "While held, a form submission from the same address creates a NEW contact instead of updating the held one")
+        left = conn.execute("SELECT COUNT(*) FROM vault_copies WHERE ciphertext IS NOT NULL").fetchone()[0]
+        ck.check(left == 0 and out["deleted"] > 0, f"hold timer: every vault copy is destroyed on its date "
+                 f"({out['deleted']} held records)", f"{left} left")
         ck.limit("minimal mode is checked against the dummy only", "real HubSpot has far more properties (and may refuse to "
                  "clear some, such as hs_additional_emails): try it on the sandbox before relying on it")
     finally:

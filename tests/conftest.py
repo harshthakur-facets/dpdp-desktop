@@ -2,6 +2,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 
+@pytest.fixture(autouse=True)
+def _no_name_page(monkeypatch):
+    monkeypatch.setenv("ERASURE_DESK_REQUIRE_NAME", "0")   # tests/test_audit.py turns it back on to cover it
+
+
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     """App client with a throwaway database and fresh throwaway copies of all mock data."""
@@ -39,7 +44,7 @@ def approve(client, rid, approver="priya", email=None, ids=None, count=None):
     conn = db.connect()
     req = db.get_request(conn, int(rid))
     if ids is None:
-        ids = [r["id"] for r in conn.execute("SELECT id FROM manifest_items WHERE request_id = ? AND include_item = 1", (rid,))]
+        ids = [r["id"] for r in conn.execute("SELECT id FROM manifest_items WHERE request_id = ? AND confidence != 'low'", (rid,))]
     r = client.post(f"/requests/{rid}/approve", data={
         "approver": approver, "typed_email": email if email is not None else req["email"],
         "confirm_count": str(len(ids) if count is None else count), "include": [str(i) for i in ids]},
@@ -59,7 +64,7 @@ def finish_ad_tasks(client, rid, who="meera"):
 def assert_every_held_item_is_tracked(conn, rid=None):
     """No held record may be forgotten: every item that ended 'held' is in the holds table with a date, so the timer
     deletes it (or raises a manual task) when it falls due."""
-    q = "SELECT * FROM manifest_items WHERE result = 'held'" + (" AND request_id = ?" if rid else "")
+    q = "SELECT * FROM manifest_items WHERE result IN ('held', 'vaulted')" + (" AND request_id = ?" if rid else "")
     items = conn.execute(q, (rid,) if rid else ()).fetchall()
     holds = {(h["request_id"], h["pointer"]): h for h in conn.execute("SELECT * FROM holds")}
     missing = [i["pointer"] for i in items if (i["request_id"], i["pointer"]) not in holds]

@@ -88,6 +88,21 @@ def check_state(ck: Checker, cases: dict, before: dict, after: dict, conn, as_of
             continue
         if h["hold_until"] != fate["until"]:
             bad.append(f"{ptr}: held until {h['hold_until']}, answer key says {fate['until']}")
+        if h["kept_in"] == "vault":   # moved out of its store at once; the encrypted copy lives until its date
+            from app import vault
+            if k in after:
+                bad.append(f"{ptr}: moved to the vault but still in its store")
+            alive = conn.execute("SELECT ciphertext IS NOT NULL FROM vault_copies WHERE id = ?", (h["vault_copy_id"],)).fetchone()
+            if due and (h["status"] != "deleted" or (alive and alive[0])):
+                bad.append(f"{ptr}: vault copy not destroyed after its date {fate['until']}")
+            if not due:
+                try:
+                    vault.get(conn, h["vault_copy_id"])
+                except vault.VaultError as e:
+                    bad.append(f"{ptr}: vault copy unreadable ({e})")
+                if h["status"] != "held":
+                    bad.append(f"{ptr}: hold status {h['status']}")
+            continue
         if due:
             if k in after:
                 bad.append(f"{ptr}: still exists after its date {fate['until']}")
@@ -104,6 +119,12 @@ def check_state(ck: Checker, cases: dict, before: dict, after: dict, conn, as_of
                 bad.append(f"{ptr}: hold status {h['status']}")
     ck.check(not bad, f"[{label}] every requester record is held until its exact date, then deleted by the timer",
              "; ".join(bad[:5]) + (f" (+{len(bad) - 5} more)" if len(bad) > 5 else ""))
+
+    # 1b. records deleted at once, with no copy anywhere
+    now = [ptr for p in cases["personas"] for ptr, f in p["owned"].items() if f["kind"] == "erase"]
+    copied = {r["pointer"] for r in conn.execute("SELECT pointer FROM vault_copies")}
+    bad = [ptr for ptr in now if key_of(ptr) in after or ptr in holds or ptr in copied]
+    ck.check(now and not bad, f"[{label}] {len(now)} Praxis records are gone at once, with no hold and no vault copy", "; ".join(bad[:5]))
 
     # 2. records the key says must stay untouched (uncertain matches, requests that were refused)
     bad = [f"{p['key']}:{ptr}" for p in cases["personas"] for ptr, f in p["owned"].items()
@@ -141,17 +162,17 @@ def lists_of(connectors) -> dict:
 
 
 def check_lists(ck: Checker, cases: dict, before: dict, after: dict, approved: dict):
-    """Erased people leave every ad-sync list; nobody else moves, and lists that feed no ad platform are untouched."""
+    """Erased people leave every list (their contact is gone from HubSpot, moved to the vault); nobody else moves."""
     gone = {key_of(ptr)[2] for p in cases["personas"] if p["key"] in approved
             for ptr, f in p["owned"].items() if f["kind"] == "hold" and ptr.startswith("hubspot:contact/")}
     bad = []
     for lid, (platform, members) in before.items():
-        expect = [m for m in members if not (platform and m in gone)]
+        expect = [m for m in members if m not in gone]
         if after.get(lid, (None, None))[1] != expect:
             bad.append(f"{lid}: expected {len(expect)} members, got {len(after.get(lid, (None, []))[1] or [])}")
     removed = sum(len(m) for _, m in before.values()) - sum(len(m) for _, m in after.values())
     ck.check(not bad and removed > 0, f"HubSpot ad-sync lists: {removed} requester membership(s) removed, every other membership "
-             "and the non-ad list unchanged", "; ".join(bad[:5]))
+             "unchanged", "; ".join(bad[:5]))
 
 
 def check_no_trace(ck: Checker, cases: dict, after: dict, approved: dict, label: str):
@@ -178,7 +199,7 @@ def check_no_trace(ck: Checker, cases: dict, after: dict, approved: dict, label:
     ck.check(not leaks, f"[{label}] no requester address or phone is left outside the held records", "; ".join(leaks[:5]))
 
 
-def check_minimal(ck: Checker, cases: dict, after: dict, label: str):
+def check_minimal(ck: Checker, cases: dict, after: dict, label: str, conn=None):
     """With ERASURE_DESK_HELD_COPY=minimal, a held personal-data copy keeps only its whitelisted fields and holds no email at all;
     invoices and log rows are kept whole."""
     import re
@@ -189,15 +210,21 @@ def check_minimal(ck: Checker, cases: dict, after: dict, label: str):
             if f["kind"] != "hold":
                 continue
             k = key_of(ptr)
-            if k not in after:
-                continue
             import json as _j
-            rec = _j.loads(after[k])
+            h = conn.execute("SELECT * FROM holds WHERE pointer = ? AND status = 'held'", (ptr,)).fetchone() if conn else None
+            if h is not None and h["kept_in"] == "vault":   # the kept copy is in the vault, not in the store
+                from app import vault
+                rec = vault.get(conn, h["vault_copy_id"])["record"]
+                text = _j.dumps(rec)
+            elif k in after:
+                rec, text = _j.loads(after[k]), after[k]
+            else:
+                continue
             if f["class"] == "personal_data":
                 extra = set(rec) - minimise.allowed_keys(k[0], k[1])
                 if extra:
                     bad.append(f"{ptr}: kept {sorted(extra)}")
-                if re.search(r"[\w.+-]+@[\w-]+\.[\w.-]+", after[k]):
+                if re.search(r"[\w.+-]+@[\w-]+\.[\w.-]+", text):
                     bad.append(f"{ptr}: still holds an email")
             else:
                 kept_whole.append(ptr)

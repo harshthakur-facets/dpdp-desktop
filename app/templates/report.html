@@ -8,7 +8,7 @@
 </style></head>
 <body>
 <h1>Data request #{{ req.id }}: record of action</h1>
-<p>Person: <b>{{ req.email }}</b> ({{ req.other_addresses }} other confirmed address(es)) · Type: {{ req.type }} · Came in by: {{ req.channel }}<br>
+<p>Person: <b>{{ req.email or "(no email: searched by name or phone)" }}</b> ({{ req.other_addresses }} other confirmed address(es)) · Type: {{ req.type }} · Came in by: {{ req.channel }}<br>
    Received: {{ req.received }} · Respond by: {{ req.respond_by }} · Status: <b>{{ req.status }}</b> · Approved by: {{ req.approved_by or "nobody yet" }}
    · <a href="/requests/{{ req.id }}/report.md">download as Markdown</a></p>
 {% if req.open_point and req.status != "closed" %}<p><b>Open point:</b> {{ req.open_point }}</p>{% endif %}
@@ -37,7 +37,7 @@
 {% elif s.planned %}<h3>Planned, not acted on yet</h3>{{ rows(s.planned, [("Plan","plan"),("Class","class"),("Would be held until","hold_until"),("Matched on","matched_on")]) }}{% endif %}
 {% if not rep.found %}<p>Nothing found in the connected stores.</p>{% endif %}
 <h3>Steps taken (audit log)</h3>
-<table><tr><th>When (UTC)</th><th>Who</th><th>Action</th><th>Detail</th></tr>
-{% for e in rep.audit %}<tr><td>{{ e.at }}</td><td>{{ e.actor }}</td><td>{{ e.action }}</td><td><code>{{ e.detail or "" }}</code></td></tr>{% endfor %}</table>
+<table><tr><th>When (UTC)</th><th>Who</th><th>Action</th><th>What</th><th>Where</th><th>How</th><th>Result</th><th>Why</th><th>Triggered by</th></tr>
+{% for e in rep.audit %}<tr><td>{{ e.at[:19].replace("T", " ") }}</td><td>{{ e.who }}</td><td>{{ e.action_label }}</td><td>{{ e.what }} <code>{{ e.record }}</code></td><td>{{ e.store_name }}</td><td>{{ e.how }}</td><td>{{ e.result }}</td><td>{{ e.reason }}</td><td>{{ e.trigger }}</td></tr>{% endfor %}</table>
 <p class="muted">Backups are not edited; they expire on their normal schedule and any restore must replay erasures first. Technical record, not legal advice.</p>
 </body></html>

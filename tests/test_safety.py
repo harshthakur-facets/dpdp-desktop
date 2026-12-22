@@ -54,15 +54,16 @@ def test_unticked_records_are_never_touched(client):
     assert results["hubspot:note/n2"] == "skipped_by_reviewer"
 
 
-def test_low_confidence_match_needs_an_explicit_tick(client):
+def test_low_confidence_match_needs_a_reason_even_though_it_starts_ticked(client, monkeypatch):
+    monkeypatch.setattr("app.erasure.MIN_REASON", 15)   # the written note switched on
     rid = discovered(client, email="someone.else@example.com")
     conn = db.connect()
     conn.execute("UPDATE requests SET phone = '+1 415 555 0103' WHERE id = ?", (rid,))
     conn.commit()
     client.post(f"/requests/{rid}/discover")
     rows = conn.execute("SELECT * FROM manifest_items WHERE request_id = ?", (rid,)).fetchall()
-    assert rows and all(r["confidence"] == "low" and r["include_item"] == 0 for r in rows)
-    assert "error=" in approve(client, rid)                                       # nothing ticked by default
+    assert rows and all(r["confidence"] == "low" and r["include_item"] == 1 for r in rows)
+    assert "error=" in approve(client, rid, ids=[r["id"] for r in rows])         # weak matches: refused without a reason
     assert len(HUB.discover("chen.li@example.net")) == 2                          # Chen's data intact
 
 
@@ -121,11 +122,11 @@ def test_failure_stops_the_request_and_a_rerun_finishes_it(client):
     class Flaky(HubSpotMockConnector):
         failed_once = False
 
-        def lock(self, pointer, email, until):
+        def erase(self, pointer, action, email, phone):
             if pointer.endswith("call/c1") and not Flaky.failed_once:
                 Flaky.failed_once = True
                 raise RuntimeError("vendor timeout")
-            return super().lock(pointer, email, until)
+            return super().erase(pointer, action, email, phone)
 
     from app import erasure
     flaky = Flaky(state=HUB.state)
@@ -139,9 +140,11 @@ def test_failure_stops_the_request_and_a_rerun_finishes_it(client):
     assert not conn.execute("SELECT 1 FROM suppression").fetchone()
     erasure.erase(conn, int(rid), "bot", [flaky] + others)                        # safe to repeat
     assert status(rid) == "erased"
-    assert flaky.discover("asha.rao@example.com") == []   # everything is held (out of active use)
+    assert flaky.discover("asha.rao@example.com") == []   # everything is in the vault (out of HubSpot)
     held = conn.execute("SELECT COUNT(*) FROM holds WHERE pointer = 'hubspot:call/c1'").fetchone()[0]
     assert held == 1                                       # held exactly once, not twice, after the re-run
+    # the first run copied it, failed to remove it, and kept that copy out of the holds; the re-run made one more copy
+    assert conn.execute("SELECT kept_in FROM holds WHERE pointer = 'hubspot:call/c1'").fetchone()[0] == "vault"
 
 
 def test_holds_are_deleted_by_the_timer_only_after_the_period(client):
@@ -195,12 +198,14 @@ def test_personal_data_is_kept_restricted_for_a_year_then_deleted_by_the_timer(c
     conn = db.connect()
     h = conn.execute("SELECT * FROM holds WHERE pointer = 'hubspot:contact/101'").fetchone()
     assert h["retention_class"] == "personal_data" and h["hold_until"] > date.today().isoformat()
-    contact = next(c for c in HUB._load()["contacts"] if c["id"] == "101")
-    assert contact["restricted"] and not contact["active"] and contact["hs_email_optout"]   # kept, but never emailed
+    from app import vault
+    assert not any(c["id"] == "101" for c in HUB._load()["contacts"])     # out of HubSpot at once (never emailed again)
+    assert h["kept_in"] == "vault" and vault.get(conn, h["vault_copy_id"])["record"]["email"] == "asha.rao@example.com"
     assert holds.run_due(conn, today=date.today()) == {"deleted": 0, "manual": 0, "frozen": 0}
     far = date.fromisoformat(h["hold_until"])
     holds.run_due(conn, today=far)
-    assert not any(c["id"] == "101" for c in HUB._load()["contacts"])                         # gone after the year
+    with pytest.raises(vault.VaultError):                                  # the kept copy is destroyed after the year
+        vault.get(conn, h["vault_copy_id"])
 
 
 def test_no_connector_uses_a_no_minimum_class():

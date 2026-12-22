@@ -1,0 +1,141 @@
+{% extends "base.html" %}
+{% macro when(at) %}<time data-local datetime="{{ at }}">{{ at[:19].replace("T", " ") }} UTC</time>{% endmacro %}
+{% macro entry(e, show_person) %}
+<details class="entry {{ 'problem' if e.status != 'ok' }}">
+  <summary>
+    <span class="t">{{ when(e.at) }}</span>
+    <span class="a">{{ e.action_label }}{% if e.what %} · {{ e.what }}{% endif %}</span>
+    {% if show_person %}<span class="p">{{ e.person }}</span>{% endif %}
+    <span class="r {{ 'bad' if e.status != 'ok' }}">{{ e.result if e.result|length < 30 else "" }}</span>
+  </summary>
+  <dl>
+    <dt>Who</dt><dd>{{ e.who }}</dd>
+    {% if e.person %}<dt>Person</dt><dd>{{ e.person }}</dd>{% endif %}
+    <dt>Why</dt><dd>{{ e.reason }}</dd>
+    <dt>Trigger</dt><dd>{{ e.trigger or "Not recorded" }}</dd>
+    {% if e.how %}<dt>How</dt><dd>{{ e.how }}</dd>{% endif %}
+    {% if e.result %}<dt>Result</dt><dd>{{ e.result }}</dd>{% endif %}
+    {% if e.store_name or e.record %}<dt>Where</dt><dd>{{ e.store_name }} {{ e.record }}</dd>{% endif %}
+    <dt>Proof</dt><dd>#{{ e.id }} · Fingerprint <code title="{{ e.hash }}">{{ e.hash[:12] }}</code>{% if e.written %} · logged {{ when(e.written) }}{% endif %}</dd>
+  </dl>
+</details>
+{% endmacro %}
+{% block content %}
+<style>
+  .todo { display:flex; gap:14px; align-items:center; padding:10px 0; border-bottom:1px solid #eaeef2; }
+  .todo:last-child { border-bottom:0; }
+  .todo .dot { width:10px; height:10px; border-radius:50%; flex:none; background:#0969da; }
+  .todo.l-bad .dot { background:#cf222e; } .todo.l-warn .dot { background:#bf8700; }
+  .todo .what { flex:1; } .todo .btn { flex:none; }
+  details > summary { cursor:pointer; }
+  .entry, .group { border-top:1px solid #eaeef2; }
+  .entry > summary, .group > summary { display:flex; flex-wrap:wrap; gap:4px 14px; padding:9px 4px; font-size:14px; align-items:baseline; }
+  .entry > summary::before, .group > summary::before, .head::before { content:"▸"; color:#59636e; flex:none; }
+  .entry[open] > summary::before, .group[open] > summary::before, details[open] > .head::before { content:"▾"; }
+  .entry > summary:hover, .group > summary:hover { background:#f6f8fa; }
+  .t { color:#59636e; width:180px; } .a { flex:1; min-width:220px; } .p, .w { color:#59636e; } .r { min-width:90px; text-align:right; }
+  .entry.problem > summary { background:#ffebe9; }
+  .entry dl { display:grid; grid-template-columns:120px 1fr; gap:4px 12px; margin:0; padding:6px 4px 12px 22px; font-size:14px; background:#f6f8fa; }
+  dt { color:#59636e; } dd { margin:0; overflow-wrap:anywhere; }
+  .group > .inside { padding-left:22px; }
+  .facts { display:grid; grid-template-columns:repeat(auto-fill,minmax(250px,1fr)); gap:10px 24px; margin:14px 0; }
+  .facts div { overflow-wrap:anywhere; } .facts span { display:block; color:#59636e; font-size:13px; }
+  .facts b { font-size:15px; }
+  .steps { font-size:14px; } .steps tr.problem { background:#ffebe9; }
+  .cols { display:grid; grid-template-columns:34px 2.2fr 2.4fr 1.4fr 1.2fr 1.5fr; gap:12px; align-items:start; }
+  .colhead { padding:0 22px 6px; font-size:13px; font-weight:600; color:#59636e; }
+  .req { padding:14px 22px; } .req > summary { list-style:none; } .req > summary::-webkit-details-marker { display:none; }
+  .req > summary > div { overflow-wrap:anywhere; font-size:14px; }
+  .arrow { font-size:26px; line-height:22px; color:#0969da; transition:transform .1s; } .req[open] > summary .arrow { transform:rotate(90deg); }
+  .req h3 { margin:18px 0 6px; font-size:16px; }
+  @media (max-width:800px) { .colhead { display:none; } .cols { grid-template-columns:34px 1fr; } .req > summary > div { grid-column:2; } .req > summary > .arrow { grid-column:1; grid-row:1; } }
+  .head { display:flex; flex-wrap:wrap; gap:8px; align-items:center; list-style:none; }
+  .stages { display:flex; flex-wrap:wrap; gap:6px; margin:10px 0; }
+  .tabs a { padding:6px 14px; border:1px solid #d0d7de; border-radius:8px; text-decoration:none; color:#1f2328; background:#fff; }
+  .tabs a.on { background:#1f2328; color:#fff; }
+  @media (max-width:700px) { .step { grid-template-columns:1fr; gap:2px; } }
+</style>
+<h1>Audit trail</h1>
+{% if check.ok %}<p class="muted"><span class="chip done">✓ Log intact</span> {{ check.entries }} entries</p>
+{% else %}<p class="error"><b>Do not rely on this log: the tamper check failed.</b> {{ check.problem[:1]|upper }}{{ check.problem[1:] }}.
+  Keep a copy of the database file and compare it with the last CSV export.</p>{% endif %}
+
+<details class="card" open>
+  <summary class="head"><h2 style="margin:0">Needs action{% if todo %} ({{ todo|length }}){% endif %}</h2></summary>
+  {% for t in todo %}<div class="todo l-{{ t.level }}"><span class="dot" aria-hidden="true"></span>
+    <span class="what"><b>{{ t.title }}</b><br>{{ t.text }}</span>
+    <a class="btn small {{ 'quiet' if t.level == 'info' }}" href="{{ t.url }}">{{ t.button }}</a></div>
+  {% else %}<p class="muted" style="margin:0">Nothing is waiting on anyone.</p>{% endfor %}
+</details>
+
+<div class="row tabs" style="margin-bottom:12px">
+  <a class="btn quiet small" style="margin-left:auto" href="/audit.csv{{ '?' + query if query }}">Download CSV ({{ total }})</a>
+</div>
+
+<details class="card" {{ 'open' if query }}><summary><b>Filter</b>{% if query %} <span class="muted">on: showing {{ total }} entries</span>{% endif %}</summary>
+<form class="row" method="get" action="/audit" style="margin-top:12px">
+  {% if view == "table" %}<input type="hidden" name="view" value="table">{% endif %}
+  <select name="request" aria-label="Request" style="width:auto"><option value="">All requests</option>
+    {% for r in options.requests %}<option value="{{ r }}" {{ 'selected' if f.request == r|string }}>Request {{ r }}</option>{% endfor %}</select>
+  <select name="person" aria-label="Person" style="width:auto"><option value="">All people</option>
+    {% for k, v in options.people %}<option value="{{ k }}" {{ 'selected' if f.person == k }}>{{ v }}</option>{% endfor %}</select>
+  <select name="store" aria-label="Store" style="width:auto"><option value="">All stores</option>
+    {% for k, v in options.stores %}<option value="{{ k }}" {{ 'selected' if f.store == k }}>{{ v }}</option>{% endfor %}</select>
+  <select name="action" aria-label="Action" style="width:auto"><option value="">All actions</option>
+    {% for k, v in options.actions %}<option value="{{ k }}" {{ 'selected' if f.action == k }}>{{ v }}</option>{% endfor %}</select>
+  <select name="approver" aria-label="Approver" style="width:auto"><option value="">All approvers</option>
+    {% for v in options.approvers %}<option value="{{ v }}" {{ 'selected' if f.approver == v }}>{{ v }}</option>{% endfor %}</select>
+  <button class="btn small">Filter</button> <a href="/audit">Clear</a>
+</form></details>
+
+{% if view == "story" %}
+{% if stories|selectattr("id")|list %}<div class="cols colhead"><span></span><span>Email</span><span>Action taken</span><span>Raised by</span><span>Date</span><span>Approval</span></div>{% endif %}
+{% for s in stories %}
+{% if s.id and s.row %}
+<details class="card req">
+  <summary class="cols">
+    <span class="arrow" aria-hidden="true">▸</span>
+    <div><b>{{ s.row.email }}</b><br><span class="muted">Request {{ s.id }}</span> <span class="chip {{ 'done' if s.state == 'Closed' else 'review' }}">{{ s.state }}</span></div>
+    <div><b>{{ s.row.action }}</b><br>{{ s.row.done }}{% if s.problems %}<br><span class="chip risk">{{ s.problems }} refused or failed</span>{% endif %}</div>
+    <div>{{ s.row.raised_by }}</div>
+    <div>{{ when(s.row.date) }}</div>
+    <div>{% if s.row.approved_by %}<span class="chip done">✓ Approved</span><br>{{ s.row.approved_by }}<br>{{ when(s.row.approved_at) }}{% else %}<span class="chip wait">Not approved</span>{% endif %}</div>
+  </summary>
+  <div class="facts">{% for label, value, at in s.facts %}<div><span>{{ label }}</span><b>{{ value }}</b>{% if at %}<br>{{ when(at) }}{% endif %}</div>{% endfor %}</div>
+  {% if s.next %}<p class="note"><b>Next:</b> {{ s.next }} <a href="/requests/{{ s.id }}">{{ s.button }}</a></p>{% else %}<p><a href="/requests/{{ s.id }}">Open request</a></p>{% endif %}
+  <h3>What was done</h3>
+  <div style="overflow-x:auto"><table class="steps">
+    <tr><th>Step</th><th>Performed by</th><th>Date and time</th><th>Why</th><th>Triggered by</th><th>How and result</th></tr>
+    {% for r in s.steps %}<tr class="{{ 'problem' if r.bad }}">
+      <td><b>{{ r.name }}</b></td><td>{{ r.who }}</td><td>{{ when(r.at) }}</td><td>{{ r.why }}</td>
+      <td>{{ r.trigger }}</td><td>{{ r.result }}{% if r.how %}<div class="muted">{{ r.how }}</div>{% endif %}</td>
+    </tr>{% endfor %}
+  </table></div>
+  {% if s.records %}<h3>What data, from where ({{ s.records|length }})</h3>
+  <div style="overflow-x:auto"><table class="steps">
+    <tr><th>From</th><th>Data</th><th>Contains</th><th>What happened</th><th>Performed by</th><th>Date and time</th></tr>
+    {% for r in s.records %}<tr class="{{ 'problem' if r.status != 'ok' }}">
+      <td>{{ r.store_name }}</td><td><b>{{ r.what }}</b><div class="muted">{{ r.record }}</div></td><td>{{ r.contains }}</td>
+      <td>{{ r.result }}<div class="muted">{{ r.reason }}</div></td><td>{{ r.who }}</td><td>{{ when(r.at) }}</td>
+    </tr>{% endfor %}
+  </table></div>{% endif %}
+</details>
+{% else %}
+<details class="card">
+  <summary class="head"><b>Desk activity</b> <span class="muted">{{ s.count }} {{ 'entry' if s.count == 1 else 'entries' }}, not tied to a request</span></summary>
+  {% for ph in s.phases %}{% for e in ph["items"] %}{{ entry(e, false) }}{% endfor %}{% endfor %}
+</details>
+{% endif %}
+{% else %}<p class="card">Nothing matches these filters.</p>{% endfor %}
+
+{% else %}
+<div class="card">
+  {% for e in entries %}{{ entry(e, true) }}{% else %}<p>Nothing matches these filters.</p>{% endfor %}
+  {% if pages > 1 %}<p>Page {{ page }} of {{ pages }}.
+    {% if page > 1 %}<a href="/audit?view=table&{{ query }}&page={{ page - 1 }}">Newer</a>{% endif %}
+    {% if page < pages %}<a href="/audit?view=table&{{ query }}&page={{ page + 1 }}">Older</a>{% endif %}</p>{% endif %}
+</div>
+{% endif %}
+
+<p class="muted">Add-only log. No password sign-in, so names are as typed.</p>
+{% endblock %}

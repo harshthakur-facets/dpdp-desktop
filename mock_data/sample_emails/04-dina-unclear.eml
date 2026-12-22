@@ -1,7 +1,0 @@
-Message-ID: <SAMPLE>
-Authentication-Results: mx.google.com; dkim=pass header.i=@example.com; spf=pass smtp.mailfrom=dina.shah@example.com; dmarc=pass header.from=example.com
-From: Dina Shah <dina.shah@example.com>
-To: dpo@facets.cloud
-Subject: Question about my details
-
-Hi, I'm not happy about how my personal data was used in your outreach. Who do I talk to?

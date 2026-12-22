@@ -17,7 +17,10 @@ Two modes:
   real             set PRAXIS_MONGO_URI (and PRAXIS_MONGO_DB). Discovery works with a read-only user.
                    Erase refuses to run unless ERASURE_DESK_ALLOW_REAL_ERASE=1 is also set.
 
-Audit rows are kept (1 year, processing log) but the email is replaced with a keyed hash.
+Personal data (accounts, memberships, sessions, files, memories, feedback) is deleted at once, with no copy in the desk's
+vault: class "erase_now" in app/retention_policy.py. Audit rows are kept in Praxis (1 year, processing log), marked
+'restricted' (a flag Praxis itself does not read), with the email replaced by a keyed hash. A session that belongs to
+someone else but ran on this person's behalf is shared: it stays, and only this person's address is taken out of it.
 """
 
 from __future__ import annotations
@@ -26,27 +29,57 @@ import hashlib
 import hmac
 import json
 import os
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from app.connectors.base import Connector, Finding, Rec, fingerprint
 from app import minimise
-from app.matching import record_mentions
+from app.matching import email_pattern, normalise, record_mentions
 
 SEED_FILE = Path(__file__).resolve().parents[2] / "mock_data" / "praxis.json"
 
 # (collection, query builder, record type, action, retention class, summary)
-# Query builders get the lowercase email.
+# Query builders get what _exact() returns: the whole address, in any upper/lower case.
 PERSON_RULES = [
-    ("users", lambda e: {"email": e}, "user", "delete", "personal_data", "Praxis user account"),
-    ("organization_memberships", lambda e: {"user_email": e}, "membership", "delete", "personal_data",
+    ("users", lambda e: {"email": e}, "user", "delete", "erase_now", "Praxis user account"),
+    ("organization_memberships", lambda e: {"user_email": e}, "membership", "delete", "erase_now",
      "Membership of an organisation"),
-    ("agent_memories", lambda e: {"user_id": e}, "memory", "delete", "personal_data",
+    ("agent_memories", lambda e: {"user_id": e}, "memory", "delete", "erase_now",
      "Agent memory saved about or for the user"),
-    ("session_feedback", lambda e: {"user_id": e}, "feedback", "delete", "personal_data", "Rating given on a chat session"),
+    ("session_feedback", lambda e: {"user_id": e}, "feedback", "delete", "erase_now", "Rating given on a chat session"),
     ("cli_gateway_audit", lambda e: {"user_email": e}, "audit_row", "hold", "processing_log",
      "Gateway audit row: held for the legal period, identity replaced by a keyed hash, then deleted"),
 ]
+
+
+# The field that dates a record, where Praxis has one. Retention runs from it; anything else runs from today.
+DATE_FIELDS = {"cli_gateway_audit": ("ts",), "session_feedback": ("timestamp",), "sessions": ("updated_at", "last_active")}
+
+
+def _exact(email: str):
+    """Matches the whole address in any case: Praxis lowercases it on users and memberships, but not in the other stores."""
+    return re.compile("^" + re.escape(email.strip()) + "$", re.I)
+
+
+def _date(coll: str, doc: dict) -> str | None:
+    v = next((doc[f] for f in DATE_FIELDS.get(coll, ()) if doc.get(f)), None)
+    return v.isoformat() if hasattr(v, "isoformat") else v
+
+
+def _shared(session: dict, email: str) -> bool:
+    """True when the session is someone else's and only acted on this person's behalf (a2a_acting_user_email)."""
+    owner = normalise((session.get("user_info") or {}).get("email"))
+    return bool(owner) and owner != normalise(email)
+
+
+def _swap(value, email: str, new: str):
+    """The same value with every mention of the email replaced, at any depth (audit rows keep the call's arguments)."""
+    if isinstance(value, dict):
+        return {k: _swap(v, email, new) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_swap(v, email, new) for v in value]
+    return email_pattern(email).sub(new, value) if isinstance(value, str) else value
 
 
 def pseudonym(value: str) -> str:
@@ -91,7 +124,7 @@ class PraxisMongoConnector(Connector):
 
     # --- discovery ---------------------------------------------------------
     def _session_ids(self, email: str) -> list[str]:
-        q = {"$or": [{"user_info.email": email}, {"a2a_acting_user_email": email}]}
+        q = {"$or": [{"user_info.email": _exact(email)}, {"a2a_acting_user_email": _exact(email)}]}
         return [d["session_id"] for d in self.db["sessions"].find(q, {"session_id": 1})]
 
     def discover(self, email: str, phone: str | None = None) -> list[Finding]:
@@ -101,44 +134,51 @@ class PraxisMongoConnector(Connector):
         sids = self._session_ids(email)  # includes held sessions: their files must still be found
         held_sids = {d["session_id"] for d in self.db["sessions"].find({"session_id": {"$in": sids}, "restricted": True},
                                                                       {"session_id": 1})} if sids else set()
-        dates = {d["session_id"]: d.get("last_active") for d in self.db["sessions"].find({"session_id": {"$in": sids}}, {"session_id": 1, "last_active": 1})} if sids else {}
+        meta = {d["session_id"]: d for d in self.db["sessions"].find({"session_id": {"$in": sids}}, {
+            "session_id": 1, "updated_at": 1, "last_active": 1, "user_info.email": 1})} if sids else {}
+        shared = {sid for sid, d in meta.items() if _shared(d, email)}
         for sid in sids:
             if sid in held_sids:
                 continue
-            out.append(Finding(self.name, "session", f"praxis:sessions/{sid}", "email", h, "personal_data",
-                               "Chat session with its full transcript", "delete", record_date=dates.get(sid)))
+            if sid in shared:
+                out.append(Finding(self.name, "session", f"praxis:sessions/{sid}", "email", h, "erase_now",
+                                   "Someone else's chat session that ran on this person's behalf: their address is taken out",
+                                   "redact", record_date=_date("sessions", meta[sid])))
+                continue
+            out.append(Finding(self.name, "session", f"praxis:sessions/{sid}", "email", h, "erase_now",
+                               "Chat session with its full transcript", "delete", record_date=_date("sessions", meta.get(sid, {}))))
+        sids = [s for s in sids if s not in shared]   # the files of a shared session belong to its owner
         for art in self.db["artifacts"].find({"session_id": {"$in": sids}, "restricted": {"$ne": True}}) if sids else []:
-            out.append(Finding(self.name, "artifact", f"praxis:artifacts/{art['_id']}", "association", h, "personal_data",
+            out.append(Finding(self.name, "artifact", f"praxis:artifacts/{art['_id']}", "association", h, "erase_now",
                                "File created in one of the person's sessions (metadata and stored content)", "delete"))
         for coll, query, rtype, action, retention, summary in PERSON_RULES:
-            for d in self.db[coll].find({**query(email), "restricted": {"$ne": True}}, {"_id": 1, "ts": 1}):
-                ts = d.get("ts")
+            for d in self.db[coll].find({**query(_exact(email)), "restricted": {"$ne": True}}, {"_id": 1, "ts": 1, "timestamp": 1}):
                 out.append(Finding(self.name, rtype, f"praxis:{coll}/{d['_id']}", "email", h, retention,
-                                   summary, action, record_date=ts.isoformat() if hasattr(ts, "isoformat") else ts))
+                                   summary, action, record_date=_date(coll, d)))
         return out
 
     def iter_records(self) -> list:
         out = []
         for u in self.db["users"].find({}):
-            out.append(Rec(self.name, f"praxis:users/{u['_id']}", "user", "personal_data", "Praxis user account", None, "delete",
+            out.append(Rec(self.name, f"praxis:users/{u['_id']}", "user", "erase_now", "Praxis user account", None, "delete",
                            emails=[u.get("email", "")], names=[u["name"]] if u.get("name") else [],
                            ids=[f"acct:{u['_id']}"], held=bool(u.get("restricted"))))
-        for s in self.db["sessions"].find({}):
+        for s in self.db["sessions"].find({}, {"session_id": 1, "user_info.email": 1, "a2a_acting_user_email": 1, "updated_at": 1,
+                                               "last_active": 1, "restricted": 1}):   # never the transcripts: they are large
             email = (s.get("user_info") or {}).get("email") or s.get("a2a_acting_user_email") or ""
-            out.append(Rec(self.name, f"praxis:sessions/{s['session_id']}", "session", "personal_data",
-                           "Chat session with its full transcript", s.get("last_active"), "delete",
+            out.append(Rec(self.name, f"praxis:sessions/{s['session_id']}", "session", "erase_now",
+                           "Chat session with its full transcript", _date("sessions", s), "delete",
                            own_id=f"praxis:session:{s['session_id']}", emails=[email], held=bool(s.get("restricted"))))
         for a in self.db["artifacts"].find({}):
-            out.append(Rec(self.name, f"praxis:artifacts/{a['_id']}", "artifact", "personal_data", "File created in a session",
+            out.append(Rec(self.name, f"praxis:artifacts/{a['_id']}", "artifact", "erase_now", "File created in a session",
                            None, "delete", links=[f"praxis:session:{a.get('session_id')}"], held=bool(a.get("restricted"))))
         for coll, query, rtype, action, retention, summary in PERSON_RULES:
             if coll == "users":
                 continue
             field_ = next(iter(query("x")))  # the email field of this collection
             for d in self.db[coll].find({}):
-                ts = d.get("ts")
                 out.append(Rec(self.name, f"praxis:{coll}/{d['_id']}", rtype, retention, summary,
-                               ts.isoformat() if hasattr(ts, "isoformat") else ts, "delete", emails=[d.get(field_, "")],
+                               _date(coll, d), "delete", emails=[d.get(field_, "")],
                                held=bool(d.get("restricted"))))
         return out
 
@@ -164,6 +204,10 @@ class PraxisMongoConnector(Connector):
         fields = {"restricted": True, "active": False, "keep_until": until}
         if coll == "cli_gateway_audit":
             fields["user_email"] = pseudonym(email)  # log rows are kept without the identity; other records are kept as they are
+            row = self.db[coll].find_one(key) or {}
+            for f in ("args", "error_summary"):   # the call's arguments and error text can name the person too
+                if row.get(f):
+                    fields[f] = _swap(row[f], email, pseudonym(email))
         res = self.db[coll].update_one(key, {"$set": fields})
         if res.matched_count and minimise.mode() == "minimal" and coll != "cli_gateway_audit":
             doc = self.db[coll].find_one(key)
@@ -173,6 +217,25 @@ class PraxisMongoConnector(Connector):
             self.db[coll].replace_one(key, reduced)
         return "held" if res.matched_count else "not_found"
 
+    def raw_records(self) -> dict:
+        out = {}
+        for coll in ["users", "sessions", "artifacts"] + [c for c, *_ in PERSON_RULES if c != "users"]:
+            # never the transcripts: they are large, and a detail is matched against fields, not chat text
+            for d in self.db[coll].find({}, {"messages": 0, "history": 0, "content": 0}):
+                rid = d.get("session_id") if coll == "sessions" else d.get("_id")
+                out[f"praxis:{coll}/{rid}"] = {**d, "_id": str(d.get("_id")), "id": str(rid)}
+        return out
+
+    def versions(self, pointers: list[str]) -> dict:
+        out = {}
+        for p in pointers:
+            coll, rid = p.split(":", 1)[1].split("/", 1)
+            key = {"session_id": rid} if coll == "sessions" else {"_id": self._id(coll, rid)}
+            doc = self.db[coll].find_one(key)
+            if doc is not None:
+                out[p] = self.content_stamp(doc)
+        return out
+
     def peek(self, pointer: str, fields: list[str]) -> dict:
         coll, rid = pointer.split(":", 1)[1].split("/", 1)
         key = {"session_id": rid} if coll == "sessions" else {"_id": self._id(coll, rid)}
@@ -180,6 +243,11 @@ class PraxisMongoConnector(Connector):
         if doc is None:
             return {}
         return {k: str(doc[k]) for k in fields if k in doc and k not in {"_id", "restricted", "active", "keep_until"}}
+
+    def children(self, pointer: str) -> list[str]:
+        """The files of a session. They can only be found through it, so it must not be deleted while one is left behind."""
+        coll, rid = pointer.split(":", 1)[1].split("/", 1)
+        return [f"praxis:artifacts/{a['_id']}" for a in self.db["artifacts"].find({"session_id": rid}, {"_id": 1})] if coll == "sessions" else []
 
     # --- erase ---------------------------------------------------------------
     def erase(self, pointer: str, action: str, email: str, phone: str | None) -> str:
@@ -191,10 +259,18 @@ class PraxisMongoConnector(Connector):
         doc = self.db[coll].find_one(key)
         if doc is None:
             return "not_found"
-        if coll == "artifacts" and doc.get("content_ref"):
-            # Real Praxis stores the file in GridFS bucket 'artifact_fs'; delete that content first.
-            self._delete_gridfs("artifact_fs", doc["content_ref"])
+        if action == "redact":
+            changed = {k: new for k, v in doc.items() if k != "_id" and (new := _swap(v, email, "[redacted]")) != v}
+            if changed:
+                self.db[coll].update_one(key, {"$set": changed})
+            return "redacted"
         self.db[coll].delete_one(key)
+        if coll == "artifacts" and doc.get("content_ref"):
+            try:   # the file itself is in GridFS bucket 'artifact_fs'
+                self._delete_gridfs("artifact_fs", doc["content_ref"])
+            except Exception:
+                self.db[coll].insert_one(doc)   # keep the file findable, so the next run can finish the job
+                raise
         return "deleted"
 
     def _id(self, coll: str, rid: str):
@@ -211,4 +287,8 @@ class PraxisMongoConnector(Connector):
         if self.mock:
             return
         import gridfs
-        gridfs.GridFSBucket(self.db, bucket_name=bucket).delete(self._id("artifact_fs", str(content_ref)))
+        from gridfs.errors import NoFile
+        try:
+            gridfs.GridFSBucket(self.db, bucket_name=bucket).delete(self._id("artifact_fs", str(content_ref)))
+        except NoFile:
+            pass   # already gone

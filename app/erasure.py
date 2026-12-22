@@ -105,7 +105,7 @@ def guard_status(conn, rid: int) -> dict:
         gaps.append(f"part of a store could not be searched, so its records are not listed: {st['unsearched']}")
     if st.get("too_short"):
         gaps.append("a name or address given was too short to search safely")
-    return {"weak_identity": weak, "gaps": gaps, "bulk_limit": BULK_LIMIT, "notes": list(st.get("notes", [])),
+    return {"weak_identity": weak, "gaps": gaps, "bulk_limit": BULK_LIMIT, "min_reason": MIN_REASON, "notes": list(st.get("notes", [])),
             "notice": "Names inside free text are not searched, and redaction removes emails and phone numbers, not names."}
 
 
@@ -149,16 +149,16 @@ def _approve(conn, rid: int, approver: str, prepared_by: str, typed_email: str =
     chosen = set(include_ids or [])
     if not chosen <= ids:
         raise StepError("tick only records that belong to this request")
-    if not chosen:
+    if not chosen and items:
         raise StepError("nothing is ticked")
     if confirm_count != len(chosen):
         raise StepError(f"you ticked {len(chosen)} records; type that number to confirm")
     # Guardrails. Each one refuses rather than guesses.
     g = guard_status(conn, rid)
     low_ticked = [i for i in items if i["id"] in chosen and i["confidence"] == "low"]
-    if (g["weak_identity"] or low_ticked) and len(reason.strip()) < MIN_REASON:
-        raise StepError("this plan rests on uncertain matches" + (" and nothing matched the sender's own address" if g["weak_identity"] else "")
-                        + f": write at least {MIN_REASON} characters on how you confirmed it is the same person (for example: called back, ID checked)")
+    if items and (g["weak_identity"] or low_ticked) and len(reason.strip()) < MIN_REASON:
+        raise StepError("Nothing was erased. Some ticked records may not be theirs: say how you checked (at least "
+                        f"{MIN_REASON} letters, for example \"I called them and they confirmed\"), or untick them")
     if g["gaps"] and not ack_gaps:
         raise StepError("the search has gaps you must acknowledge: " + "; ".join(g["gaps"]))
     second = second_approver.strip().lower()
@@ -265,6 +265,23 @@ def erase(conn, rid: int, actor: str, connectors=None) -> dict:
         if i["include_item"] and i["pointer"] in fresh and fresh[i["pointer"]]["action"] != i["action"]:
             abort(f"the plan for {i['pointer']} changed from {i['action']} to {fresh[i['pointer']]['action']}")
 
+    # Edited since the plan was shown? The person approved what the records said THEN. Records already acted on by an
+    # earlier, interrupted run are skipped (our own change moved their stamp).
+    edited = []
+    for store, c in connectors.items():
+        mine = [i for i in items if i["store"] == store and i["include_item"] and i["version"] and not i["result"]
+                and i["pointer"] in fresh]
+        if not mine:
+            continue
+        try:
+            now_v = c.versions([i["pointer"] for i in mine])
+        except Exception as e:
+            abort(f"could not check whether {store} records were edited since the plan ({type(e).__name__})")
+        edited += [i["pointer"] for i in mine if i["pointer"] in now_v and now_v[i["pointer"]] != i["version"]]
+    if edited:
+        abort(f"{len(edited)} record(s) were edited after the plan was shown ({', '.join(sorted(edited)[:3])}): "
+              "search again, check the new plan and approve again")
+
     # Taken BEFORE acting: a minimal held copy no longer carries the person's emails or names.
     pre_recs = {r.pointer: r for c in connectors.values() for r in c.iter_records()}
     pre_names = _known_names(req, connectors)
@@ -277,10 +294,39 @@ def erase(conn, rid: int, actor: str, connectors=None) -> dict:
                 if "@" in em and em not in pre_owner_emails:
                     pre_owner_emails.append(em)
 
+    # 1b. The vault: every ticked held record that its store can give up is copied FIRST, before anything is changed
+    #     anywhere (a contact's copy then still carries its linked activities). Each copy is encrypted, written, read
+    #     back and checked. A record whose copy fails is NOT deleted: it is reported and the erase does not finish.
+    from app import minimise, vault
+    copies: dict[str, int] = {}
+    vault_failed: dict[str, str] = {}
+    parents: set[str] = set()   # records others hang off (a contact): removed LAST, and only if every child went
+    for it in items:
+        c = connectors.get(it["store"])
+        if not (it["include_item"] and it["action"] == "hold" and it["pointer"] in fresh and vault.can_move(c, it["pointer"])):
+            continue
+        try:
+            snap = vault.snapshot_of(c, it["pointer"])
+            if snap is None:
+                continue        # gone already, or not movable after all: the in-place path below handles it
+            snap.update({"request_id": rid, "approved_by": req["approved_by"], "identity_hash": fingerprint(req["email"]),
+                         "hold_until": it["hold_until"], "retention_class": it["retention_class"],
+                         "record_date": it["record_date"], "copied_at": db.now()})
+            copies[it["pointer"]] = vault.put(conn, rid, it["store"], it["pointer"], snap, minimise.mode())
+            if snap.get("linked") and it["pointer"].split(":", 1)[1].split("/", 1)[0] in ("contact", "leads", "users", "customers"):
+                parents.add(it["pointer"])
+        except Exception as e:
+            vault_failed[it["pointer"]] = str(e) if isinstance(e, vault.VaultError) else type(e).__name__
+            db.audit(conn, rid, actor, "vault_copy_failed", {"pointer": it["pointer"], "why": vault_failed[it["pointer"]][:200]})
+    if copies:
+        db.audit(conn, rid, actor, "vault_copies_made", {"records": len(copies), "mode": minimise.mode()})
+    conn.commit()
+
     # 2a. Ad platforms: take the person off the HubSpot ad-sync lists FIRST (or the next sync re-adds them), and open a
     #     tracked manual task per platform. Done before the records change, while list memberships can still be read.
     from app import ad_audiences
-    ad_audiences.handle_sources(conn, rid, items, connectors)
+    if ad_audiences.enabled():   # closed for now: company-level lists only (ERASURE_DESK_AD_TASKS=1 turns it back on)
+        ad_audiences.handle_sources(conn, rid, items, connectors)
 
     # 2. Act, only on records a person ticked. Stores that can act on many records in one call (HubSpot batch archive
     #    and batch update) do their deletes and redactions first; everything else goes one record at a time.
@@ -300,14 +346,57 @@ def erase(conn, rid: int, actor: str, connectors=None) -> dict:
             db.audit(conn, rid, actor, "batch_failed", {"store": store, "error": type(e).__name__})
     counts: dict[str, int] = {}
     failures = 0
+    # A parent (a contact) goes last: if a linked record could not be removed, the parent stays so the next run can
+    # still find that record through it (a removed contact would leave its call unfindable).
+    # The same goes for a delete in a store that names a record's children (a Praxis session and its files).
+    children: dict[str, list] = {}
     for it in items:
+        fn = getattr(connectors.get(it["store"]), "children", None)
+        if fn and it["include_item"] and it["action"] == "delete" and it["pointer"] in fresh:
+            children[it["pointer"]] = fn(it["pointer"])
+    failed_now: set[str] = set()
+    for it in sorted(items, key=lambda x: x["pointer"] in parents or bool(children.get(x["pointer"]))):
         c = connectors.get(it["store"])
         if not it["include_item"]:
             result = "skipped_by_reviewer"
+        elif it["result"] == "vaulted":
+            result = "vaulted"        # a retry: moved into the vault last time, so it is gone from its store on purpose
         elif it["pointer"] not in fresh:
             result = "already_gone"
+        elif failed_now & set(children.get(it["pointer"], [])):
+            result = "failed"         # one of its files could not be deleted: it stays, so the next run still finds that file
+            failures += 1
         elif it["pointer"] in batched and it["action"] != "hold":
             result = batched[it["pointer"]]
+        elif it["pointer"] in vault_failed:
+            result = "vault_failed"   # never deleted before its copy is safe: nothing was changed for this record
+            failures += 1
+        elif it["pointer"] in copies and it["pointer"] in parents and failures:
+            vault.destroy(conn, copies[it["pointer"]])   # not removed this time: its copy is made again on the next run
+            result = "vault_delete_failed"
+            failures += 1
+        elif it["pointer"] in copies:
+            try:   # the copy is verified: now remove the record from its store (a contact by permanent delete)
+                gone = c.erase(it["pointer"], "delete", req["email"], req["phone"])
+                if gone not in ("deleted", "archived_recoverable", "already_gone", "not_found"):
+                    raise RuntimeError(f"the store answered {gone}")
+                result = "vaulted"
+                conn.execute(
+                    "INSERT INTO holds (request_id, store, pointer, retention_class, basis, held_at, hold_until, status, restricted, "
+                    "kept_in, vault_copy_id) VALUES (?,?,?,?,?,?,?,'held',1,'vault',?)",
+                    (rid, it["store"], it["pointer"], it["retention_class"], retention_policy.basis(it["retention_class"]),
+                     db.now(), it["hold_until"], copies[it["pointer"]]))
+                db.audit(conn, rid, actor, "moved_to_vault", {"pointer": it["pointer"], "copy": copies[it["pointer"]],
+                                                             "type": it["record_type"], "matched_on": it["matched_on"],
+                                                             "plan": it["action"],
+                                                             "store_result": gone, "until": it["hold_until"]})
+            except Exception as e:
+                # the record is still in its store, so nothing is lost: drop this copy (the next run makes a fresh one)
+                vault.destroy(conn, copies[it["pointer"]])
+                result = "vault_delete_failed"
+                failures += 1
+                db.audit(conn, rid, actor, "item_failed", {"pointer": it["pointer"], "error": type(e).__name__,
+                                                          "note": "copied to the vault, but not removed from the store"})
         elif c is None or not c.can_erase:
             result = "manual_task"  # a person must do this one by hand
         else:
@@ -318,11 +407,19 @@ def erase(conn, rid: int, actor: str, connectors=None) -> dict:
                         # Every held record is tracked in the holds table with its date, whether or not the store could
                         # lock it: the timer then deletes it (or raises a manual task) on that date.
                         locked = result == "held"
-                        conn.execute(
-                            "INSERT INTO holds (request_id, store, pointer, retention_class, basis, held_at, hold_until, status, restricted) "
-                            "VALUES (?,?,?,?,?,?,?,'held',?)",
-                            (rid, it["store"], it["pointer"], it["retention_class"],
-                             retention_policy.basis(it["retention_class"]), db.now(), it["hold_until"], 1 if locked else 0))
+                        already = conn.execute("SELECT id, hold_until FROM holds WHERE pointer = ? AND status = 'held' LIMIT 1",
+                                               (it["pointer"],)).fetchone()
+                        if already:   # a retry, or a second request for the same record: one row, never a shorter date
+                            if it["hold_until"] and it["hold_until"] > already["hold_until"]:
+                                conn.execute("UPDATE holds SET hold_until = ? WHERE id = ?", (it["hold_until"], already["id"]))
+                                db.audit(conn, rid, actor, "hold_extended", {"pointer": it["pointer"], "from": already["hold_until"],
+                                                                            "to": it["hold_until"], "reason": "held again by a later request"})
+                        else:
+                            conn.execute(
+                                "INSERT INTO holds (request_id, store, pointer, retention_class, basis, held_at, hold_until, status, restricted) "
+                                "VALUES (?,?,?,?,?,?,?,'held',?)",
+                                (rid, it["store"], it["pointer"], it["retention_class"],
+                                 retention_policy.basis(it["retention_class"]), db.now(), it["hold_until"], 1 if locked else 0))
                         if not locked:
                             result = "held"
                             conn.execute("UPDATE manifest_items SET note = ? WHERE id = ?",
@@ -348,8 +445,12 @@ def erase(conn, rid: int, actor: str, connectors=None) -> dict:
             except Exception as e:  # never let one failure hide the rest, and never claim success
                 result = "failed"
                 failures += 1
+                failed_now.add(it["pointer"])
                 db.audit(conn, rid, actor, "item_failed", {"pointer": it["pointer"], "error": type(e).__name__})
         conn.execute("UPDATE manifest_items SET result = ? WHERE id = ?", (result, it["id"]))
+        if result != "vaulted":   # a move into the vault has its own entry above
+            db.audit(conn, rid, actor, "record_handled", {"pointer": it["pointer"], "type": it["record_type"],
+                                                          "plan": it["action"], "result": result, "matched_on": it["matched_on"]})
         counts[result] = counts.get(result, 0) + 1
     db.audit(conn, rid, actor, "erase_ran", counts)
     # Steps a connector could not do itself (e.g. HubSpot's email opt-out) become tracked tasks; close waits for them.
@@ -359,7 +460,20 @@ def erase(conn, rid: int, actor: str, connectors=None) -> dict:
             _tasks.add_extra(conn, rid, key)
     conn.commit()
     if failures:
+        if vault_failed:
+            why = next(iter(vault_failed.values()))
+            raise StepError(f"{len(vault_failed)} record(s) could not be copied into the vault, so they were NOT removed from "
+                            f"their store ({why}). Nothing is closed. Fix the cause and run erase again (it is safe to repeat)")
         raise StepError(f"{failures} record(s) failed; nothing is closed. Fix the cause and run erase again (it is safe to repeat)")
+
+    # The records that left their store must still be readable in the vault (decrypts, checksum matches).
+    for ptr, cid in copies.items():
+        try:
+            vault.get(conn, cid)
+        except vault.VaultError as e:
+            db.audit(conn, rid, actor, "vault_check_failed", {"pointer": ptr, "why": str(e)[:200]})
+            conn.commit()
+            raise StepError(f"the vault copy of {ptr} cannot be read back ({e}); nothing is closed") from None
 
     _name_check(conn, rid, req, connectors, pre_names)
 
@@ -370,7 +484,12 @@ def erase(conn, rid: int, actor: str, connectors=None) -> dict:
     # 3. Verify: search again AND scan every field in each store. Only deliberate leftovers may remain.
     kept = {i["pointer"] for i in conn.execute("SELECT pointer FROM manifest_items WHERE request_id = ? AND result IN "
                                                "('manual_task','skipped_by_reviewer','held')", (rid,))}
-    kept |= {r["pointer"] for r in conn.execute("SELECT pointer FROM holds WHERE request_id = ?", (rid,))}  # held earlier
+    # Held earlier, by this request or any other: a record under an active hold stays on purpose until its date (a new search
+    # leaves it out, but the full re-check below still sees it).
+    # A record moved into the vault is NOT kept in its store: the re-check must find it gone.
+    kept |= {r["pointer"] for r in conn.execute("SELECT pointer FROM holds WHERE (request_id = ? OR status = 'held') "
+                                                 "AND COALESCE(kept_in, 'store') != 'vault'", (rid,))}
+    kept -= {r["pointer"] for r in conn.execute("SELECT pointer FROM holds WHERE kept_in = 'vault' AND status = 'held'")}
     idents = db.identifiers(req)
     now_found, st = find_all(list(connectors.values()), req)
     # A record redacted a moment ago may now match only weakly (it still NAMES the person): that is what the name check
@@ -388,7 +507,10 @@ def erase(conn, rid: int, actor: str, connectors=None) -> dict:
         db.set_status(conn, rid, "discovered")
         conn.commit()
         raise StepError(f"{len(left)} record(s) still found after erase ({', '.join(left[:3])}); review and approve again")
-    db.audit(conn, rid, actor, "verify_passed", {"kept_on_purpose": len(kept)})
+    in_vault = conn.execute("SELECT COUNT(*) FROM holds WHERE kept_in = 'vault' AND status = 'held' AND pointer IN "
+                            "(SELECT pointer FROM manifest_items WHERE request_id = ?)", (rid,)).fetchone()[0]
+    db.audit(conn, rid, actor, "verify_passed", {"kept_on_purpose": len(kept) + in_vault, "held_in_place": len(kept),
+                                                 "moved_to_vault": in_vault})
 
     # 4. Suppression: keep only hashes so the person is not imported again.
     owner_emails = [em for em in pre_owner_emails if em not in idents]
@@ -413,7 +535,7 @@ def close(conn, rid: int, actor: str) -> None:
         from app import ad_audiences
         n_open = ad_audiences.open_count(conn, rid)
         if n_open:
-            raise StepError(f"{n_open} manual task(s) are still open (ad platforms, HubSpot email opt-out): "
+            raise StepError(f"{n_open} manual task(s) are still open (for example the HubSpot email opt-out): "
                             "record each one before closing")
     held = conn.execute("SELECT COUNT(*) FROM holds WHERE request_id = ? AND status = 'held'", (rid,)).fetchone()[0]
     db.set_status(conn, rid, "closed")

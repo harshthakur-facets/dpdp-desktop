@@ -30,9 +30,9 @@ KEEP = {
     ("billing", "customers"): {"id", "last_activity", "email"},
     ("praxis", "users"): {"_id", "organization_id", "email"},
     ("praxis", "organization_memberships"): {"_id", "organization_id", "role", "user_email"},
-    ("praxis", "sessions"): {"session_id", "last_active", "agent_name", "user_info"},
+    ("praxis", "sessions"): {"session_id", "last_active", "updated_at", "agent_name", "user_info"},
     ("praxis", "agent_memories"): {"_id", "user_id", "audience"},
-    ("praxis", "session_feedback"): {"_id", "session_id", "user_id"},
+    ("praxis", "session_feedback"): {"_id", "session_id", "user_id", "timestamp"},
     ("praxis", "artifacts"): {"_id", "session_id"},
 }
 PSEUDONYMISED = {"email", "author", "user_email", "user_id"}   # fields that hold an email and are kept as a keyed hash

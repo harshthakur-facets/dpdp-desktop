@@ -9,7 +9,7 @@ This module only finds and tags. It never changes anything. The plan it feeds st
 
 Why it is conservative (hopping too far deletes the wrong person):
   * Strong identifiers expand automatically: an exact email, an account id, a record that points at another record.
-  * Weak identifiers (name, phone, address) only ever give "possible" records, shown UNTICKED. A record is "high"
+  * Weak identifiers (name, phone, address) only ever give "possible" records, marked weak. A record is "high"
     (pre-ticked) only if every hop on its chain is strong and the score is at least HIGH.
   * A weak identifier is followed from a trusted record only to records of the same person. A record that carries a
     different person's email is a different person, so we never hop onto it through a shared phone or address.
@@ -47,9 +47,24 @@ def _tokens(s: str) -> frozenset:
     return frozenset(words(s))
 
 
+def fold_name(s: str) -> list:
+    """The words of a name, compared the way a person would: case and Latin accents ignored (Rodríguez = rodriguez).
+    Marks in other scripts (Hindi vowel signs and so on) are part of the letter and stay."""
+    import unicodedata
+    out = []
+    for w in words(s):
+        if w.isdigit():
+            continue
+        d = unicodedata.normalize("NFKD", w)
+        base = "".join(ch for ch in d if not unicodedata.combining(ch))
+        out.append(base if base.isascii() else w)
+    return out
+
+
 def _name(s: str) -> str:
-    t = [w for w in words(s) if not w.isdigit()]
-    return " ".join(t) if len(t) >= 2 else ""
+    """A name as a key: its words folded and sorted, so "Bloch David" and "david bloch" are the same name."""
+    t = fold_name(s)
+    return " ".join(sorted(t)) if len(t) >= 2 else ""
 
 
 def mask(kind: str, value: str) -> str:
@@ -177,6 +192,8 @@ def run(connectors, emails: list, phone: str = "", names=(), addresses=()) -> Re
 
     def follow(kind, value, score, jumps, hops, trusted_src, edge):
         key = (kind, normalise(value) if kind == "email" else value)
+        if kind in WEAK:   # a name or phone the person GAVE is searched in full even if a trusted record already led
+            key = key + (trusted_src,)   # to it (that hop only looks at the same person's records)
         if key in seen_ids:
             return
         seen_ids.add(key)

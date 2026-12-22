@@ -1,6 +1,14 @@
 """Ad platforms: the source list comes first, each platform is a tracked manual task, and nothing closes while one is open."""
 
+import pytest
+
 from app import ad_audiences, db
+
+
+@pytest.fixture(autouse=True)
+def _ad_tasks_on(monkeypatch):
+    """These tests cover the ad-task path, which is closed for now and switched off by default."""
+    monkeypatch.setenv("ERASURE_DESK_AD_TASKS", "1")
 from app.connectors import ALL_CONNECTORS
 from tests.conftest import approve, discovered, finish_ad_tasks
 
@@ -20,9 +28,10 @@ def test_source_lists_cleared_first_and_one_task_per_platform(client):
     before = _lists()
     rid = _erased(client)
     after = _lists()
-    # Asha (101) leaves the Google and LinkedIn ad-sync lists; everyone else stays, and the non-ad list is untouched.
+    # Asha (101) leaves the Google and LinkedIn ad-sync lists; everyone else stays. Her contact is then moved to the vault
+    # (removed from HubSpot), so she also leaves the non-ad list, as a deleted HubSpot contact does.
     assert after["L1"] == ["102", "104"] and after["L2"] == ["103"] and after["L3"] == before["L3"]
-    assert after["L4"] == before["L4"] == ["101", "105"]
+    assert before["L4"] == ["101", "105"] and after["L4"] == ["105"]
     tasks = {t["platform"]: t for t in ad_audiences.tasks(db.connect(), int(rid))}
     assert set(tasks) == {"hubspot_source", "google", "linkedin", "meta", "openai"}
     assert tasks["hubspot_source"]["status"] == "done" and tasks["hubspot_source"]["done_by"] == "erasure-desk"
@@ -30,7 +39,7 @@ def test_source_lists_cleared_first_and_one_task_per_platform(client):
     assert all(tasks[p]["status"] == "open" for p in ("google", "linkedin", "meta", "openai"))
     assert "campaign shut" in tasks["google"]["title"] and "campaign running" in tasks["linkedin"]["title"]
     page = client.get(f"/requests/{rid}").text
-    assert "Ad platforms: tracked manual tasks" in page and "540 days" in page
+    assert "Tasks to do by hand" in page and "540 days" in page
 
 
 def test_cannot_close_while_tasks_open(client):
@@ -108,3 +117,24 @@ def test_company_lists_only_is_the_light_answer_and_needs_no_source_step(client)
     t2 = {t["platform"]: t for t in ad_audiences.tasks(conn, rid2)}
     with pytest.raises(ad_audiences.TaskError, match="outcome"):
         ad_audiences.complete(conn, t2["meta"]["id"], "meera", "again please, thanks", "skipped")
+
+
+def test_ad_tasks_are_off_by_default_and_never_block_closing(client, monkeypatch):
+    """Closed for now: company-level lists only. An erasure opens no ad tasks, and old open ones do not block closing."""
+    monkeypatch.delenv("ERASURE_DESK_AD_TASKS", raising=False)
+    assert not ad_audiences.enabled()
+    rid = discovered(client)
+    assert "error=" not in approve(client, rid)
+    client.post(f"/requests/{rid}/erase")
+    conn = db.connect()
+    assert conn.execute("SELECT COUNT(*) FROM manual_tasks WHERE request_id = ? AND platform IN "
+                        "('google','linkedin','meta','openai','hubspot_source')", (rid,)).fetchone()[0] == 0
+    page = client.get(f"/requests/{rid}").text
+    assert "Company lists only" not in page and "LinkedIn" not in page
+    # an older request that still has an open ad task can close
+    conn.execute("INSERT INTO manual_tasks (request_id, platform, title, status, created_at) VALUES (?,?,?,?,?)",
+                 (int(rid), "meta", "Meta Ads Manager: check", "open", db.now()))
+    conn.commit()
+    assert ad_audiences.open_count(conn, int(rid)) == 0
+    assert "error=" not in client.post(f"/requests/{rid}/close", follow_redirects=False).headers["location"]
+    assert "Closed for now" in client.get("/data-map").text

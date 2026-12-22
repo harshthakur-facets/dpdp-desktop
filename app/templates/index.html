@@ -3,15 +3,24 @@
 <div class="card" style="border-color:#0969da; padding:24px">
   <h1>Find a person</h1>
   <form method="post" action="/requests" class="row" style="margin-top:12px"
-        onsubmit="this.querySelectorAll('button').forEach(function(b){b.disabled=true}); var s=document.getElementById('searching'); s.style.display='block';">
-    <input name="email" type="email" required autofocus aria-label="Email address of the person"
-           placeholder="their email address" style="flex:1; min-width:260px">
+        onsubmit="var t=event.submitter; if (t && t.value) this.elements['request_type'].value=t.value; this.querySelectorAll('button').forEach(function(b){b.disabled=true}); document.getElementById('searching').style.display='block';">
+    <input name="email" type="text" autofocus aria-label="Email, phone, name, ID or any other detail"
+           placeholder="email, phone, name, ID or link (or a mix, split by commas)" style="flex:1; min-width:260px">
     <input type="hidden" name="channel" value="dashboard">
-    <button class="btn" type="submit" name="request_type" value="access" title="Show what we hold on this person. Changes nothing.">Find</button>
-    <button class="btn red" type="submit" name="request_type" value="erasure" title="Search, then plan what to hold or delete. Nothing happens until someone approves.">Erase</button>
+    <input type="hidden" name="request_type" value="access">{# set from the pressed button: a disabled button sends no value #}
+    <button class="btn" type="submit" value="access" onclick="this.form.elements['request_type'].value='access'" title="Show what we hold on this person. Changes nothing.">Find</button>
+    <button class="btn red" type="submit" value="erasure" onclick="this.form.elements['request_type'].value='erasure'" title="Search, then plan what to hold or delete. Nothing happens until someone approves.">Erase</button>
+    <input name="why" type="text" aria-label="Why this request" maxlength="200" style="flex-basis:100%"
+           placeholder="Why? How they asked, or a ticket number (goes in the audit trail)">
+    <details style="flex-basis:100%"><summary class="muted">More details</summary>
+      <textarea name="more" aria-label="More details, one per line" style="height:110px; margin-top:6px; box-sizing:border-box"
+        placeholder="One per line, as field: value&#10;company: Acme Cloud&#10;job title: Platform Lead&#10;city: Pune&#10;linkedin: linkedin.com/in/asha-rao&#10;user_id: u1&#10;ticket id: 4411"></textarea>
+    </details>
   </form>
   <p id="searching" class="muted" style="display:none; margin:8px 0 0">Searching every store…</p>
-  <p class="muted" style="margin:8px 0 0">Both search every store once. Nothing is changed until a person approves.</p>
+  <p class="muted" style="margin:8px 0 0">Both search every store once. Nothing is changed until a person approves. A name, phone,
+    company or city on its own finds only weak matches. Every match starts ticked: untick what is not theirs.</p>
+  {% if request.query_params.get("error") %}<p class="error" style="margin:8px 0 0">{{ request.query_params.get("error") }}</p>{% endif %}
 </div>
 
 <div class="card">
@@ -24,7 +33,7 @@
   <table style="margin-top:8px">
     {% for r in open_requests %}
     <tr>
-      <td><a href="/requests/{{ r.id }}">{{ r.email }}</a>
+      <td><a href="/requests/{{ r.id }}">{{ who(r) }}</a>
         {% if r.needs_attention %}<br><span class="muted">{{ r.needs_attention }}</span>{% endif %}</td>
       <td>{{ "Erase" if r.request_type == "erasure" else ("Find" if r.request_type == "access" else "Unclear") }}</td>
       <td><span class="chip {{ r.chip[0] }}">{{ r.chip[1] }}</span></td>
@@ -42,7 +51,7 @@
   <summary><b>Finished ({{ done_requests|length }})</b></summary>
   <table style="margin-top:8px">
     {% for r in done_requests %}
-    <tr><td><a href="/requests/{{ r.id }}">{{ r.email }}</a></td>
+    <tr><td><a href="/requests/{{ r.id }}">{{ who(r) }}</a></td>
       <td>{{ "Erase" if r.request_type == "erasure" else "Find" }}</td>
       <td><span class="chip {{ r.chip[0] }}">{{ r.chip[1] }}</span></td></tr>
     {% endfor %}

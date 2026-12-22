@@ -5,10 +5,12 @@ every number below must be confirmed by counsel or an accountant before real use
 
 Rules the code follows (schedule v3, 18 Dec 2026):
   - DPDP Rule 8(3): ALL personal data, traffic data and processing logs are kept at least 1 year from the date of
-    processing, even after an erasure request. So nothing about a person is deleted at once. There is no "no minimum" class.
+    processing, even after an erasure request. So nothing about a person is deleted at once, apart from the exception below.
   - On a request, the record is removed from active use and HELD: restricted, given an end date, then deleted by the timer.
   - Where the schedule has no longer period, a record falls in "personal_data": restricted copy until 1 year after
     it was last processed.
+  - EXCEPTION, chosen by harsh on 22 Dec 2026 and still to be checked with counsel: Praxis accounts, memberships, sessions,
+    files, memories and feedback ("erase_now") are deleted at once, with no copy. This departs from the first rule above.
   - Where two periods apply, the longest wins.
   - The period runs from the record's own date (when the log line or invoice was created), not from the request.
 """
@@ -20,6 +22,7 @@ from datetime import datetime, timedelta, timezone
 # class -> (minimum days, basis)
 POLICY = {
     "personal_data": (365, "DPDP Rule 8(3): personal data kept at least 1 year from last processing, restricted, then erased"),
+    "erase_now": (0, "Praxis personal data: erased at once, no copy. Departs from Rule 8(3) as read above; confirm with counsel"),
     "processing_log": (365, "DPDP Rules 6(1)(e) and 8(3): at least 1 year from the date of processing"),
     "billing": (8 * 365, "Companies Act s.128(5): at least 8 financial years (GST: 72 months from annual return due date)"),
     "tax": (8 * 365, "Companies Act s.128(5) and Income-tax Act 2025 s.62: at least 8 financial years"),
@@ -29,12 +32,14 @@ KNOWN_CLASSES = set(POLICY)
 
 
 def planned_action(action: str, retention_class: str) -> str:
-    """Every class is held (Rule 8(3)); the one exception is redact: the person is removed from a SHARED record
+    """Every class is held (Rule 8(3)) except "erase_now", which is deleted at once. A redact stays a redact: the person is removed from a SHARED record
     that belongs to someone else, which is never hidden or deleted as a whole. Open question for counsel:
     whether a redacted mention also needs a restricted copy."""
     if retention_class not in POLICY:
         raise ValueError(f"unknown retention class: {retention_class}")
-    return "redact" if action == "redact" else "hold"
+    if action == "redact":
+        return "redact"
+    return "delete" if retention_class == "erase_now" else "hold"
 
 
 def hold_until(retention_class: str, record_date: str | None, now: datetime | None = None) -> str:

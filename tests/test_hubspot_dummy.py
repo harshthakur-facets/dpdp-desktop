@@ -320,7 +320,7 @@ def _find(c, email, phone=None):
     return {f.pointer: f for f in c.discover(email, phone)}
 
 
-def test_plus_addresses_are_possible_matches_never_ticked_never_auto_redacted(monkeypatch):
+def test_plus_addresses_are_weak_matches_never_auto_redacted(monkeypatch):
     hs, srv, c, _ = _live_on_dummy(monkeypatch, "dummy-sandbox-full", search_per_second=1000)
     try:
         me = _person(hs, "priya.nair@example.com")
@@ -334,7 +334,7 @@ def test_plus_addresses_are_possible_matches_never_ticked_never_auto_redacted(mo
         got = _find(c, "priya.nair@example.com")
         assert got[f"hubspot:contact/{me}"].confidence == "high"
         v = got[f"hubspot:contact/{tag}"]
-        assert v.confidence == "low" and v.matched_on == "email_variant" and "possible" in v.summary
+        assert v.confidence == "low" and v.matched_on == "email_variant" and "weak match" in v.summary
         assert f"hubspot:contact/{other_domain}" not in got and f"hubspot:contact/{near}" not in got
         assert got[f"hubspot:note/{tag_note}"].confidence == "low" and got[f"hubspot:note/{tag_note}"].matched_on == "text_variant"
         assert got[f"hubspot:note/{both}"].confidence == "high"                      # the exact address is in it
@@ -439,7 +439,7 @@ def test_spelled_out_addresses_and_name_only_notes_are_possible(monkeypatch):
 
 
 def test_recycling_bin_is_named_in_the_plan_and_weak_matches_go_through_erase(monkeypatch, tmp_path):
-    """The whole desk flow on the live connector: weak matches are unticked, the plan says the bin was not searched, a
+    """The whole desk flow on the live connector: weak matches start ticked and are labelled, the plan says the bin was not searched, a
     person who ticks a name-only note gets a manual task, not a false 'redacted'."""
     monkeypatch.setattr("app.db.DB_PATH", str(tmp_path / "w.db"))
     hs, srv, c, _ = _live_on_dummy(monkeypatch, "dummy-sandbox-full", tokeniser="strict", search_per_second=1000)
@@ -456,14 +456,14 @@ def test_recycling_bin_is_named_in_the_plan_and_weak_matches_go_through_erase(mo
         erasure.verify_identity(conn, rid, "t", "replied from the same address")
         run_discovery(conn, rid, "t", [c])
         rows = {r["pointer"]: dict(r) for r in conn.execute("SELECT * FROM manifest_items WHERE request_id = ?", (rid,))}
-        assert rows[f"hubspot:note/{exact}"]["include_item"] == 1 and rows[f"hubspot:note/{spelled}"]["include_item"] == 0
-        assert all(r["include_item"] == 0 for r in rows.values() if r["confidence"] == "low")
+        assert rows[f"hubspot:note/{exact}"]["confidence"] == "high" and rows[f"hubspot:note/{spelled}"]["confidence"] == "low"
+        assert all(r["include_item"] == 1 for r in rows.values())                # everything starts ticked
         g = erasure.guard_status(conn, rid)
         assert any("recycling bin" in n for n in g["notes"]) and not g["gaps"]
         assert "recycling bin" in report.to_markdown(report.build(conn, rid))
         assert "recycling bin" in __import__("fastapi.testclient", fromlist=["TestClient"]).TestClient(
             __import__("app.main", fromlist=["app"]).app).get(f"/requests/{rid}").text
-        ids = [r["id"] for r in rows.values() if r["include_item"] == 1 or r["matched_on"] == "name_text"]
+        ids = [r["id"] for r in rows.values() if r["confidence"] != "low" or r["matched_on"] == "name_text"]   # unticks the rest
         erasure.approve(conn, rid, "priya", "t", "priya.nair@example.com", include_ids=ids, confirm_count=len(ids),
                         reason="read the note, it is the same Priya Nair, confirmed by phone")
         erasure.erase(conn, rid, "bot", [c])
@@ -532,13 +532,13 @@ def test_a_clean_research_clears_the_incomplete_banner_and_the_notes_stay_visibl
         run_discovery(conn, rid, "t", [c])
         assert "incomplete" in db.get_request(conn, rid)["needs_attention"]
         page = TestClient(app).get(f"/requests/{rid}").text
-        assert "<b>Needs a person:</b>" in page and "could not be searched" in page
+        assert "<b>Please check:</b>" in page and "could not be searched" in page
         assert "bodies of emails" in page and "recycling bin" in page      # visible text, not only in the audit log
         hs.unreadable.clear()                                               # the scope is back: search again
         run_discovery(conn, rid, "t", [c])
         assert db.get_request(conn, rid)["needs_attention"] is None
         page = TestClient(app).get(f"/requests/{rid}").text
-        assert "<b>Needs a person:</b>" not in page         # the banner is gone (the audit log keeps its history)
+        assert "<b>Please check:</b>" not in page         # the banner is gone (the audit log keeps its history)
         assert "bodies of emails" in page and "recycling bin" in page      # the permanent notes remain
         assert any(e["action"] == "search_incomplete_cleared" for e in conn.execute("SELECT action FROM audit_events"))
         assert me
@@ -551,6 +551,7 @@ def test_a_held_note_that_hubspot_cannot_lock_is_still_tracked_and_deleted_by_th
     the note was never added to the holds table, so nothing would ever delete it or remind anyone."""
     monkeypatch.setattr("app.db.DB_PATH", str(tmp_path / "h.db"))
     monkeypatch.setenv("ERASURE_DESK_HUBSPOT_SETTLE_SECONDS", "0")
+    monkeypatch.setenv("ERASURE_DESK_HOLD_IN", "store")     # the older hold-in-place path, kept as a fallback
     hs, srv, c, _ = _live_on_dummy(monkeypatch, "dummy-sandbox-full", search_per_second=1000)
     try:
         from datetime import date, timedelta

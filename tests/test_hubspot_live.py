@@ -248,6 +248,7 @@ def test_full_request_with_the_live_connector_against_the_fake(monkeypatch, tmp_
     monkeypatch.setattr("app.db.DB_PATH", str(tmp_path / "t.db"))
     monkeypatch.setenv("ERASURE_DESK_HUBSPOT_SANDBOX_WRITES", "1")
     monkeypatch.setenv("ERASURE_DESK_HUBSPOT_SANDBOX_PORTAL_ID", "111")
+    monkeypatch.setenv("ERASURE_DESK_HOLD_IN", "store")     # the older hold-in-place path, kept as a fallback
     from app import db, erasure
     from app.discovery import run_discovery
     fake = FakeHubSpot(portal=111)

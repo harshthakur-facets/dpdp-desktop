@@ -10,7 +10,7 @@ What each one does:
   max_people         a name, phone or address found on more people than this is "common" and never followed
   max_records_per_value  same idea, counted in records
   bulk_limit         ticking more records than this needs a second approver
-  min_reason         characters of explanation needed when the plan rests on uncertain matches
+  min_reason         characters of explanation needed when the plan rests on uncertain matches (0: the note is optional)
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ DEFAULTS = {
     "max_people": (3, 1, 10),
     "max_records_per_value": (12, 2, 50),
     "bulk_limit": (50, 1, 500),
-    "min_reason": (15, 10, 200),
+    "min_reason": (0, 0, 200),
 }
 
 

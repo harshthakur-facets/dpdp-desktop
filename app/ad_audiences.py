@@ -40,7 +40,20 @@ What each platform allows (checked 2026-12-21; confirm before relying on it):
 
 from __future__ import annotations
 
+import os
+
 from app import db
+
+
+def enabled() -> bool:
+    """Closed for now (2026-12-21): the ad platforms hold company-level lists only, no names, emails or phones, so an
+    erasure opens no ad tasks and nothing here blocks closing. Switch back on with ERASURE_DESK_AD_TASKS=1 if a
+    contact-based list or person-level ad data is ever found."""
+    return os.environ.get("ERASURE_DESK_AD_TASKS", "0").strip().lower() in ("1", "true", "on", "yes")
+
+
+def _ad_keys() -> set:
+    return set(PLATFORMS) | {SOURCE}
 
 COMPANY_ONLY = ("Company-level lists only: the platform shows ads to companies (and a seniority filter), so it holds no "
                 "personal data about this person. Check that the person's company is on an uploaded list, and that no "
@@ -156,7 +169,8 @@ def add_extra(conn, rid: int, key: str) -> None:
 
 def tasks(conn, rid: int) -> list[dict]:
     order = {SOURCE: 0, "google": 1, "linkedin": 2, "meta": 3}
-    rows = [dict(r) for r in conn.execute("SELECT * FROM manual_tasks WHERE request_id = ?", (rid,))]
+    rows = [dict(r) for r in conn.execute("SELECT * FROM manual_tasks WHERE request_id = ?", (rid,))
+            if enabled() or r["platform"] not in _ad_keys()]
     for r in rows:
         p = r["platform"]
         r["steps"] = SOURCE_STEPS if p == SOURCE else PLATFORMS[p][1] if p in PLATFORMS else EXTRA.get(p, ("", []))[1]
@@ -164,7 +178,9 @@ def tasks(conn, rid: int) -> list[dict]:
 
 
 def open_count(conn, rid: int) -> int:
-    return conn.execute("SELECT COUNT(*) FROM manual_tasks WHERE request_id = ? AND status = 'open'", (rid,)).fetchone()[0]
+    """Open tasks that stop a request closing. Ad tasks count only while they are switched on (see enabled())."""
+    return sum(1 for r in conn.execute("SELECT platform FROM manual_tasks WHERE request_id = ? AND status = 'open'", (rid,))
+               if enabled() or r["platform"] not in _ad_keys())
 
 
 def complete(conn, task_id: int, actor: str, note: str, outcome: str = "done") -> None:
