@@ -9,8 +9,16 @@ Collections and the field that identifies the person come from the agent-factory
   cli_gateway_audit         user_email                                (stores/cli_gateway_audit_store.py)
   users                     email                                     (stores/user_model.py)
   organization_memberships  user_email                                (stores/organization_membership_model.py)
+  raptor_command_log        user_email, else session_id               (stores/raptor_command_log_store.py)
+  repository_access_logs    user_email                                (stores/repository_store.py)
+  tool_executions           no person field                           (stores/tool_execution_store.py)
 
-Not covered: tool_executions has no person field, so it cannot be searched by person.
+Log text: a row that is not the person's but quotes their address (command, error output) has the address taken out.
+tool_executions can only be found that way. A tool run that does not quote the address cannot be tied to anyone: the
+row holds only organisation, tool, agent, outcome and time.
+
+Praxis itself drops raptor_command_log and tool_executions rows after 90 days (TTL index). A hold set here does not
+stop that.
 
 Two modes:
   mock  (default)  an in-memory fake Mongo (mongomock) loaded from mock_data/praxis.json.
@@ -50,11 +58,23 @@ PERSON_RULES = [
     ("session_feedback", lambda e: {"user_id": e}, "feedback", "delete", "erase_now", "Rating given on a chat session"),
     ("cli_gateway_audit", lambda e: {"user_email": e}, "audit_row", "hold", "processing_log",
      "Gateway audit row: held for the legal period, identity replaced by a keyed hash, then deleted"),
+    ("raptor_command_log", lambda e: {"user_email": e}, "command_log", "delete", "processing_log",
+     "Command the agent ran for this person: held with the identity replaced by a keyed hash (Praxis drops it after 90 days)"),
+    ("repository_access_logs", lambda e: {"user_email": e}, "access_log", "delete", "processing_log",
+     "Repository access check: held for the legal period, identity replaced by a keyed hash, then deleted"),
 ]
+
+# Free text in logs that can quote a person's address.
+LOG_TEXT = {"cli_gateway_audit": ("args", "error_summary"), "raptor_command_log": ("command", "stderr", "error"),
+            "repository_access_logs": ("error_message",), "tool_executions": ("error_summary",)}
+# Log rows of other people searched for mentions. Gateway audit arguments are nested, so they are not searched.
+MENTIONS = ("raptor_command_log", "repository_access_logs", "tool_executions")
+NO_EMAIL = {"$in": [None, ""]}
 
 
 # The field that dates a record, where Praxis has one. Retention runs from it; anything else runs from today.
-DATE_FIELDS = {"cli_gateway_audit": ("ts",), "session_feedback": ("timestamp",), "sessions": ("updated_at", "last_active")}
+DATE_FIELDS = {"cli_gateway_audit": ("ts",), "raptor_command_log": ("executed_at",),
+               "repository_access_logs": ("checked_at",), "tool_executions": ("executed_at",), "session_feedback": ("timestamp",), "sessions": ("updated_at", "last_active")}
 
 
 def _exact(email: str):
@@ -155,6 +175,21 @@ class PraxisMongoConnector(Connector):
             for d in self.db[coll].find({**query(_exact(email)), "restricted": {"$ne": True}}, {"_id": 1, "ts": 1, "timestamp": 1}):
                 out.append(Finding(self.name, rtype, f"praxis:{coll}/{d['_id']}", "email", h, retention,
                                    summary, action, record_date=_date(coll, d)))
+        # Commands logged without an address, run in one of the person's own sessions.
+        for d in self.db["raptor_command_log"].find(
+                {"session_id": {"$in": sids}, "user_email": NO_EMAIL, "restricted": {"$ne": True}}) if sids else []:
+            out.append(Finding(self.name, "command_log", f"praxis:raptor_command_log/{d['_id']}", "association", h,
+                               "processing_log", "Command run in one of the person's sessions: held for the legal period",
+                               "delete", record_date=_date("raptor_command_log", d)))
+        listed = {f.pointer for f in out}
+        for coll in MENTIONS:
+            query = {"$or": [{f: email_pattern(email)} for f in LOG_TEXT[coll]]}
+            for d in self.db[coll].find(query):
+                pointer = f"praxis:{coll}/{d['_id']}"
+                if pointer not in listed:
+                    out.append(Finding(self.name, "log_mention", pointer, "email", h, "processing_log",
+                                       "Log row that quotes this person's address: the address is taken out", "redact",
+                                       record_date=_date(coll, d)))
         return out
 
     def iter_records(self) -> list:
@@ -177,8 +212,10 @@ class PraxisMongoConnector(Connector):
                 continue
             field_ = next(iter(query("x")))  # the email field of this collection
             for d in self.db[coll].find({}):
+                email = d.get(field_) or ""
+                links = [f"praxis:session:{d['session_id']}"] if coll == "raptor_command_log" and not email and d.get("session_id") else []
                 out.append(Rec(self.name, f"praxis:{coll}/{d['_id']}", rtype, retention, summary,
-                               _date(coll, d), "delete", emails=[d.get(field_, "")],
+                               _date(coll, d), "delete", emails=[email], links=links,
                                held=bool(d.get("restricted"))))
         return out
 
@@ -202,10 +239,11 @@ class PraxisMongoConnector(Connector):
         coll, rid = pointer.split(":", 1)[1].split("/", 1)
         key = {"session_id": rid} if coll == "sessions" else {"_id": self._id(coll, rid)}
         fields = {"restricted": True, "active": False, "keep_until": until}
-        if coll == "cli_gateway_audit":
-            fields["user_email"] = pseudonym(email)  # log rows are kept without the identity; other records are kept as they are
+        if coll in LOG_TEXT:   # log rows are kept without the identity; other records are kept as they are
             row = self.db[coll].find_one(key) or {}
-            for f in ("args", "error_summary"):   # the call's arguments and error text can name the person too
+            if row.get("user_email"):
+                fields["user_email"] = pseudonym(email)
+            for f in LOG_TEXT[coll]:   # arguments, command and error text can name the person too
                 if row.get(f):
                     fields[f] = _swap(row[f], email, pseudonym(email))
         res = self.db[coll].update_one(key, {"$set": fields})
@@ -247,7 +285,12 @@ class PraxisMongoConnector(Connector):
     def children(self, pointer: str) -> list[str]:
         """The files of a session. They can only be found through it, so it must not be deleted while one is left behind."""
         coll, rid = pointer.split(":", 1)[1].split("/", 1)
-        return [f"praxis:artifacts/{a['_id']}" for a in self.db["artifacts"].find({"session_id": rid}, {"_id": 1})] if coll == "sessions" else []
+        if coll != "sessions":
+            return []
+        files = [f"praxis:artifacts/{a['_id']}" for a in self.db["artifacts"].find({"session_id": rid}, {"_id": 1})]
+        # a command logged without an address is also only findable through its session
+        return files + [f"praxis:raptor_command_log/{d['_id']}" for d in
+                        self.db["raptor_command_log"].find({"session_id": rid, "user_email": NO_EMAIL}, {"_id": 1})]
 
     # --- erase ---------------------------------------------------------------
     def erase(self, pointer: str, action: str, email: str, phone: str | None) -> str:

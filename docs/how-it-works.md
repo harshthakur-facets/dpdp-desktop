@@ -42,6 +42,8 @@ The one box takes an email, phone, name, ID or profile link, or a mix split by c
 - When a name matches several HubSpot contacts, only the contacts are listed; search by the right email for the rest.
 - Secret-looking values (keys, tokens) are kept only as a hash and a masked form, and are not sent to HubSpot's search.
 - Praxis chat text is not searched by detail, only record fields.
+- A Praxis tool run (`tool_executions`) has no person field. It is found only if its error text quotes the address.
+- Praxis drops command and tool logs after 90 days, even if the desk holds them for a year.
 
 ### Held records go into the desk's vault
 

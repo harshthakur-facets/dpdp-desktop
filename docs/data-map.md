@@ -2,7 +2,7 @@
 
 Every place Facets may hold a person's data, and what is known about it. Technical summary, not legal advice.
 
-**33** data stores · **183** facts verified · **62** inferred · **118** unknown
+**35** data stores · **197** facts verified · **62** inferred · **126** unknown
 
 Marks: ✔ verified from code, config or stated by the author · ~ inferred · ? unknown
 
@@ -31,7 +31,9 @@ Generated from `app/data_map.py` (`python -m app.export_data_map`): edit that fi
 | --- | --- | --- | --: | --: | --: |
 | [Praxis chats, memories, files, feedback, accounts](#praxis-chats-memories-files-feedback-accounts) | automatable | praxis | 8 | 0 | 3 |
 | [Praxis gateway audit (cli_gateway_audit)](#praxis-gateway-audit-cli_gateway_audit) | automatable | praxis | 9 | 1 | 1 |
-| [Praxis command and tool logs](#praxis-command-and-tool-logs) | manual for now | - | 9 | 1 | 1 |
+| [Praxis command, access and tool-run logs](#praxis-command-access-and-tool-run-logs) | automatable | praxis | 10 | 0 | 1 |
+| [Praxis application logs and pod transcripts](#praxis-application-logs-and-pod-transcripts) | manual for now | - | 5 | 1 | 5 |
+| [Praxis settings and activity records with an email](#praxis-settings-and-activity-records-with-an-email) | manual for now | - | 8 | 0 | 3 |
 
 ### Product platform (saas-cp)
 
@@ -269,22 +271,56 @@ Generated from `app/data_map.py` (`python -m app.export_data_map`): edit that fi
 | **Who and what can access it** | ✔ Shared Mongo |
 | **Still to find out** | What do the stored arguments contain? Is a 1-year minimum already met? |
 
-### Praxis command and tool logs
+### Praxis command, access and tool-run logs
 
 | | |
 | --- | --- |
 | **System and owner** | ✔ agent-factory |
-| **Personal data and fields** | ✔ raptor_command_log and tool_executions (no person field, so not searchable by person) |
-| **Whose data** | ~ Product users |
+| **Personal data and fields** | ✔ raptor_command_log (user_email, session_id, command, error output), repository_access_logs (user_email, result, error), tool_executions (no person field: only error text can name someone) |
+| **Whose data** | ✔ Product users |
 | **Where the data comes from** | ✔ Written at execution |
 | **Where it goes next** | ? Unknown |
 | **Legal basis or consent** | ✔ Processing log |
-| **Retention (schedule v3)** | ✔ processing_log needs 1 year, but the code sets a 90-day TTL (below the minimum) |
-| **How to delete** | ✔ TTL index drops rows; no per-person delete |
+| **Retention (schedule v3)** | ✔ processing_log: 1 year. Praxis drops command and tool rows after 90 days (TTL), below that. No TTL on repository_access_logs |
+| **How to delete** | ✔ Own rows held with a keyed hash; address taken out of other rows that quote it (mock and local test Mongo). A tool run that does not quote the address cannot be tied to a person |
 | **Copies: backups, replicas, logs** | ✔ Snapshots |
 | **Region** | ✔ us-east-2 |
 | **Who and what can access it** | ✔ Shared Mongo |
 | **Still to find out** | Raise the TTL to 1 year, or confirm these are not processing logs. |
+
+### Praxis application logs and pod transcripts
+
+| | |
+| --- | --- |
+| **System and owner** | ✔ agent-factory |
+| **Personal data and fields** | ✔ Stdout and optional LOG_FILE (commands and some addresses are logged); Claude SDK transcript files on the pod's disk, also copied into sessions |
+| **Whose data** | ~ Product users |
+| **Where the data comes from** | ✔ Written while agents run |
+| **Where it goes next** | ? Log collector not traced |
+| **Legal basis or consent** | ✔ Processing log |
+| **Retention (schedule v3)** | ✔ LOG_FILE rotates at 10 MB, 3 backups.<br>? Stdout and pod disk retention unknown |
+| **How to delete** | ✔ No per-person delete; the copy inside sessions goes with the session |
+| **Copies: backups, replicas, logs** | ? Unknown |
+| **Region** | ? Unknown |
+| **Who and what can access it** | ? Unknown |
+| **Still to find out** | Where do the pod logs go, and for how long? |
+
+### Praxis settings and activity records with an email
+
+| | |
+| --- | --- |
+| **System and owner** | ✔ agent-factory |
+| **Personal data and fields** | ✔ Owner, creator or user fields on API keys, credentials, git tokens, custom agents, skills, MCP servers, schedules, task runs, usage and recommendation records, among others |
+| **Whose data** | ✔ Product users |
+| **Where the data comes from** | ✔ Product use |
+| **Where it goes next** | ? Unknown |
+| **Legal basis or consent** | ? Not reviewed |
+| **Retention (schedule v3)** | ? Not reviewed |
+| **How to delete** | ✔ The desk does not search these yet |
+| **Copies: backups, replicas, logs** | ✔ Snapshots |
+| **Region** | ✔ us-east-2 |
+| **Who and what can access it** | ✔ Shared Mongo |
+| **Still to find out** | Which of these must be erased or reassigned when a person leaves? |
 
 ### saas-cp Mongo (tenant control-plane DBs)
 

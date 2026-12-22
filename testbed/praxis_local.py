@@ -86,7 +86,8 @@ def build() -> tuple[dict, dict]:
     n = iter(range(1, 10_000))
     oid = lambda: ObjectId(f"{0xE5A5E:08x}{next(n):016x}")  # noqa: E731
     docs: dict = {c: {} for c in ("users", "organization_memberships", "sessions", "agent_memories", "session_feedback",
-                                  "artifacts", "cli_gateway_audit")}
+                                  "artifacts", "cli_gateway_audit", "raptor_command_log", "tool_executions",
+                                  "repository_access_logs")}
     files: dict = {}
 
     def user(k, email, name, org="org-acme"):
@@ -195,6 +196,36 @@ def build() -> tuple[dict, dict]:
     session("zoe_namesake_1", "zoe.nunez@example.org", "Austin build is slow", 11)
     # Priya's other address (a secondary email on her HubSpot contact).
     session("priya_alt", "p.nair@example.net", "Sent from my other address", 27)
+    # Command, tool-run and access logs. Added last, for the same reason.
+    def command(k, email, sess, days, text="raptor get projects", stderr=None):
+        docs["raptor_command_log"][k] = {"_id": oid(), "executed_at": ago(days), "organization_id": "org-acme", "user_email": email,
+                                         "session_id": f"test-{sess}" if sess else None, "command": text, "command_key": "get",
+                                         "success": stderr is None, "exit_code": int(stderr is not None), "stderr": stderr,
+                                         "error": None, "latency_ms": 90}
+
+    def tool_run(k, days, error=None):   # no person field: exactly as Praxis writes it
+        docs["tool_executions"][k] = {"_id": oid(), "executed_at": ago(days), "organization_id": "org-acme", "tool_id": "t-k8s",
+                                      "tool_name": "kubectl", "agent_id": "sre", "agent_name": "sre", "success": error is None,
+                                      "duration_ms": 120, "error_summary": error}
+
+    def access(k, email, days, error=None):
+        docs["repository_access_logs"][k] = {"_id": oid(), "repository_id": "repo-fake", "user_email": email, "pat_id": "pat-fake",
+                                             "has_access": error is None, "error_message": error, "checked_at": ago(days)}
+
+    command("asha_own", A, "asha_1", 20)
+    command("asha_upper", "Asha.Rao@Example.com", "asha_upper", 5)
+    command("asha_noemail", None, "asha_2", 45)
+    command("dina_mentions_asha", "dina.shah@example.com", "dina_1", 14, f"raptor add user {A}", f"Error: {A} already exists")
+    command("dina_plain", "dina.shah@example.com", "dina_1", 14)
+    command("masha_own", "masha.rao@example.com", "masha_1", 12, "raptor add user masha.rao@example.com")
+    command("dina_noemail", None, "dina_1", 15)
+    command("priya_own", P, "priya_1", 18)
+    command("vikram_own", "vikram.iyer@example.org", "vikram_1", 33)
+    tool_run("mentions_asha", 9, f"403: {A} may not list pods")
+    tool_run("mentions_masha", 9, "403: masha.rao@example.com may not list pods")
+    tool_run("plain", 4)
+    access("asha_own", A, 50)
+    access("dina_own", "dina.shah@example.com", 50)
     return docs, files
 
 
@@ -207,6 +238,13 @@ for _k, _email, _records in (
                  "must_find": [f"{r.split('/')[0]}/{_k}" + (f"_{r.split('/')[1]}" if "/" in r else "") for r in _records.split()]}
 CASES["priya"]["known_gap"].append("sessions/priya_alt")   # under her other address: only a linked (jumping) search reaches it
 CASES["asha"]["must_find"].append("cli_gateway_audit/asha_args")
+CASES["asha"]["must_find"] += ["raptor_command_log/asha_own", "raptor_command_log/asha_upper", "raptor_command_log/asha_noemail",
+                               "raptor_command_log/dina_mentions_asha", "tool_executions/mentions_asha",
+                               "repository_access_logs/asha_own"]
+CASES["asha"]["must_not"] += ["raptor_command_log/dina_plain", "raptor_command_log/dina_noemail", "raptor_command_log/masha_own",
+                              "tool_executions/mentions_masha", "tool_executions/plain", "repository_access_logs/dina_own"]
+CASES["priya"]["must_find"].append("raptor_command_log/priya_own")
+CASES["vikram"]["must_find"].append("raptor_command_log/vikram_own")
 
 
 def pointer(key: str, docs: dict) -> str:

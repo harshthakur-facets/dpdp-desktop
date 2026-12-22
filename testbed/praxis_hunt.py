@@ -157,13 +157,23 @@ def act(conn, db, erasure, holds, matching, run_discovery, Connector, pseudonym,
         print(f"  info  took {time.time() - t0:.1f}s")
         check(db.get_request(conn, rid)["status"] == "erased", "the request ends as erased")
         audit = [k for k in own if k.startswith("cli_gateway_audit/")]
-        personal = [k for k in own if k not in audit]
+        mentions = ["raptor_command_log/dina_mentions_asha", "tool_executions/mentions_asha"]
+        logs = [k for k in own if k.startswith(("raptor_command_log/", "repository_access_logs/")) and k not in mentions]
+        personal = [k for k in own if k not in audit + logs + mentions]
         left = [k for k in personal if doc(k)]
         check(not left, f"{len(personal)} personal records deleted at once, left: {left}")
         check(not blob("asha_report") and not blob("asha_csv"), "her stored files are gone from GridFS")
         check(not conn.execute("SELECT 1 FROM vault_copies").fetchone(), "no copy went into the vault")
         rows = {h["pointer"] for h in conn.execute("SELECT pointer FROM holds WHERE request_id = ?", (rid,))}
-        check({key_of[p] for p in rows} == set(audit), f"only the {len(audit)} audit rows are held")
+        check({key_of[p] for p in rows} == set(audit + logs), f"only the {len(audit)} audit rows and {len(logs)} other log rows are held")
+        for k in logs:
+            row = doc(k) or {}
+            check(row.get("restricted") and not matching.record_mentions({x: str(v) for x, v in row.items()}, email),
+                  f"{k}: held, without the address")
+        for k in mentions:
+            row = doc(k)
+            check(row and not row.get("restricted") and not matching.record_mentions({x: str(v) for x, v in row.items()}, email),
+                  f"{k}: stays, with the address taken out")
         for k in audit:
             row = doc(k)
             check(row["user_email"] == pseudonym(email) and row["restricted"] and not matching.record_mentions({x: str(v) for x, v in row.items()}, email),
@@ -179,7 +189,7 @@ def act(conn, db, erasure, holds, matching, run_discovery, Connector, pseudonym,
 
         print(" The hold timer, run as if every date had passed")
         print("  info ", holds.run_due(conn, [rw], today=date(2099, 1, 1)))
-        check(not [k for k in audit if doc(k)], "the audit rows are gone")
+        check(not [k for k in audit + logs if doc(k)], "the held log rows are gone")
         check(doc(shared) is not None and blob("dina_shared_file") and noise_print(rw.db) == noise0, "Dina's records and the noise are still there")
     finally:
         os.environ.pop("ERASURE_DESK_ALLOW_REAL_ERASE", None)

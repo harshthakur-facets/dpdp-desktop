@@ -28,6 +28,9 @@ KINDS = {
     "memory": ("AI memory about them", ["AI memory"]),
     "feedback": ("Rating they gave", ["ratings"]),
     "audit_row": ("Activity log entry", ["email", "activity log"]),
+    "command_log": ("Command log entry", ["email", "commands run"]),
+    "access_log": ("Repository access log entry", ["email", "activity log"]),
+    "log_mention": ("Log entry that mentions them", ["email"]),
 }
 # the order kinds of data are listed in the summary (the page's script keeps the same order)
 ORDER = ["name", "email", "phone", "job", "chats", "files", "AI memory", "notes", "calls", "emails", "meetings", "tasks",

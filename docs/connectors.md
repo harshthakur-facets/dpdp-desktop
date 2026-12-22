@@ -6,7 +6,7 @@ Each store is one file in `app/connectors/`. A connector's `discover()` returns 
 | --- | --- | --- | --- | --- |
 | HubSpot | `hubspot_live.py` (`ERASURE_DESK_HUBSPOT=live`) | Real HubSpot API. Run on a developer test account only | Contacts by email, second email and phone; linked notes, calls, emails, meetings, tasks; text that quotes the address | Contact: permanent GDPR delete. Activities: archived. Shared notes: address cut out |
 | HubSpot (default) | `hubspot_mock.py` | Mock, reads `mock_data/hubspot.json` | Same shape | Changes a local state file only |
-| Praxis | `praxis_mongo.py` | In-memory fake Mongo by default; a real MongoDB with `PRAXIS_MONGO_URI` (only a local test database so far) | Users, memberships, sessions, files, memories, feedback, gateway audit rows | Deleted at once; audit rows held with a keyed hash. Real mode also needs `ERASURE_DESK_ALLOW_REAL_ERASE=1` |
+| Praxis | `praxis_mongo.py` | In-memory fake Mongo by default; a real MongoDB with `PRAXIS_MONGO_URI` (only a local test database so far) | Users, memberships, sessions, files, memories, feedback, gateway audit rows, command and repository access logs, tool-run errors that quote the address | Deleted at once; log rows held with a keyed hash, or only the address taken out of someone else's row. Real mode also needs `ERASURE_DESK_ALLOW_REAL_ERASE=1` |
 | Smartlead | `smartlead_mock.py` | Mock only | Leads and emails | Local state file |
 | ClickUp | `clickup_mock.py` | Mock only | Tasks and comments | Local state file |
 | Billing | `billing_mock.py` | Mock, not connected by default | Invoices | Held 8 years |
