@@ -2,7 +2,7 @@
 
 Every place Facets may hold a person's data, and what is known about it. Technical summary, not legal advice.
 
-**40** data stores · **183** facts verified · **78** inferred · **179** unknown
+**33** data stores · **183** facts verified · **62** inferred · **118** unknown
 
 Marks: ✔ verified from code, config or stated by the author · ~ inferred · ? unknown
 
@@ -24,7 +24,6 @@ Generated from `app/data_map.py` (`python -m app.export_data_map`): edit that fi
 | [Exa](#exa) | manual for now | - | 3 | 3 | 5 |
 | [RB2B](#rb2b) | manual for now | - | 8 | 1 | 2 |
 | [Snitcher and TheirStack](#snitcher-and-theirstack) | manual for now | - | 8 | 1 | 2 |
-| [ClickUp](#clickup) | partly automatable | clickup | 0 | 1 | 10 |
 
 ### Praxis (agent-factory)
 
@@ -72,10 +71,7 @@ Generated from `app/data_map.py` (`python -m app.export_data_map`): edit that fi
 
 | Store | Deletion | Connector | ✔ | ~ | ? |
 | --- | --- | --- | --: | --: | --: |
-| [Laptops and local exports](#laptops-and-local-exports) | manual for now | - | 0 | 0 | 11 |
-| [Google Drive, Sheets and shared drives](#google-drive-sheets-and-shared-drives) | manual for now | - | 0 | 1 | 10 |
 | [Mailboxes (dpo@, sales, support)](#mailboxes-dpo-sales-support) | manual for now | - | 1 | 3 | 7 |
-| [Support tickets and customer analysis exports](#support-tickets-and-customer-analysis-exports) | manual for now | - | 0 | 2 | 9 |
 
 ### Erasure Desk itself
 
@@ -88,23 +84,18 @@ Generated from `app/data_map.py` (`python -m app.export_data_map`): edit that fi
 | Store | Deletion | Connector | ✔ | ~ | ? |
 | --- | --- | --- | --: | --: | --: |
 | [Control-plane and saas-cp-go (product backend)](#control-plane-and-saas-cp-go-product-backend) | manual for now | - | 0 | 4 | 7 |
-| [tenants-service, tenant-mgmt-service, tenants-ui, billing-dashboard, cp-licenses](#tenants-service-tenant-mgmt-service-tenants-ui-billing-dashboard-cp-licenses) | manual for now | - | 0 | 4 | 7 |
-| [skoop, crm, prospecting, aicrm-schema](#skoop-crm-prospecting-aicrm-schema) | manual for now | - | 0 | 4 | 7 |
-| [flow-workspace, facets-bot, aiservice, giantwheel, facets-pmo-plugin](#flow-workspace-facets-bot-aiservice-giantwheel-facets-pmo-plugin) | manual for now | - | 0 | 4 | 7 |
 
 ## Open decisions
 
 1. Smartlead block list: it needs the plain email, but we want to keep only a hash. Keep a plain email there or accept possible re-contact?
 2. Praxis command and tool logs have a 90-day TTL but logs need 1 year. Raise it, or confirm these are not processing logs?
-3. Which ClickUp spaces hold prospect or customer data?
-4. Phone numbers in HubSpot: the user says Apollo and Exa, but outrider's code says Apollo does not reveal personal phones. Which feature supplies them?
-5. Apollo contract: the user says it lets Facets act on Apollo's deletions and opt-outs. How do we receive those deletions?
-6. Website consent: visitor tags (LinkedIn, AdRoll, RB2B, Hotjar, HubSpot) fire for Indian visitors before any choice. Switch India to default-deny?
-7. Website form leads also go to Slack (#signups, #leads) with name and email. Clean those on erasure, or stop sending the email?
-8. Is Techyon's users' data handled on their instruction only (Facets as processor)?
-9. Who holds laptops exports and Drive sheets with contact lists, and is there device management?
-10. Smartlead unsubscribe does not reach HubSpot today. Close that gap before deletion work?
-11. Hosting region for Erasure Desk and the held-records vault (Mumbai suggested)?
+3. Phone numbers in HubSpot: the user says Apollo and Exa, but outrider's code says Apollo does not reveal personal phones. Which feature supplies them?
+4. Apollo contract: the user says it lets Facets act on Apollo's deletions and opt-outs. How do we receive those deletions?
+5. Website consent: visitor tags (LinkedIn, AdRoll, RB2B, Hotjar, HubSpot) fire for Indian visitors before any choice. Switch India to default-deny?
+6. Website form leads also go to Slack (#signups, #leads) with name and email. Clean those on erasure, or stop sending the email?
+7. Is Techyon's users' data handled on their instruction only (Facets as processor)?
+8. Smartlead unsubscribe does not reach HubSpot today. Close that gap before deletion work?
+9. Hosting region for Erasure Desk and the held-records vault (Mumbai suggested)?
 
 ## Store by store
 
@@ -243,23 +234,6 @@ Generated from `app/data_map.py` (`python -m app.export_data_map`): edit that fi
 | **Region** | ? Unknown |
 | **Who and what can access it** | ✔ API keys in outrider |
 | **Still to find out** | Confirm no person-level fields ever arrive. |
-
-### ClickUp
-
-| | |
-| --- | --- |
-| **System and owner** | ? Not in any repo; owner unknown |
-| **Personal data and fields** | ? Tasks, comments, assignees, free text. Which spaces hold prospect or customer data is unknown |
-| **Whose data** | ? Staff, possibly prospects and customers |
-| **Where the data comes from** | ? Manual entry |
-| **Where it goes next** | ? Unknown |
-| **Legal basis or consent** | ? Unknown |
-| **Retention (schedule v3)** | ? Staff task history is a business record; contact mentions follow personal_data |
-| **How to delete** | ~ Redact mentions, delete own comments. Mock connector only |
-| **Copies: backups, replicas, logs** | ? Unknown |
-| **Region** | ? Unknown |
-| **Who and what can access it** | ? Unknown |
-| **Still to find out** | Which ClickUp spaces hold prospect or customer data? |
 
 ### Praxis chats, memories, files, feedback, accounts
 
@@ -637,40 +611,6 @@ Closed for now (2026-12-21): ad platforms hold company-level lists only, no name
 | **Who and what can access it** | ? GTM account users (two GTM accounts exist, one legacy) |
 | **Still to find out** | Default-deny for India too (prior consent)? What are the three paused tags? Does AdRoll sync to Meta? GA4 and Hotjar retention settings. |
 
-### Laptops and local exports
-
-| | |
-| --- | --- |
-| **System and owner** | ? Each staff member |
-| **Personal data and fields** | ? CSV or XLSX exports from HubSpot, Smartlead, Apollo; downloaded reports; local repo clones; Downloads folders |
-| **Whose data** | ? Prospects, customers |
-| **Where the data comes from** | ? Manual exports |
-| **Where it goes next** | ? Email, chat, drives |
-| **Legal basis or consent** | ? Unknown |
-| **Retention (schedule v3)** | ? No rule: exports should follow the source record |
-| **How to delete** | ? Manual: ask owners to delete and confirm. Cannot be automated without device management |
-| **Copies: backups, replicas, logs** | ? Cloud-synced folders, backups |
-| **Region** | ? Unknown |
-| **Who and what can access it** | ? Device encryption and MDM unknown |
-| **Still to find out** | Is there MDM? Who exports contact lists and where do they save them? |
-
-### Google Drive, Sheets and shared drives
-
-| | |
-| --- | --- |
-| **System and owner** | ? Workspace admin |
-| **Personal data and fields** | ? Contact spreadsheets, decks naming customer contacts |
-| **Whose data** | ? Prospects, customers, staff |
-| **Where the data comes from** | ? Manual |
-| **Where it goes next** | ? Shared links |
-| **Legal basis or consent** | ? Unknown |
-| **Retention (schedule v3)** | ? Unknown |
-| **How to delete** | ~ Drive search by email, then delete or redact (a connector can be built with a read-only service account) |
-| **Copies: backups, replicas, logs** | ? Drive trash, versions, Vault |
-| **Region** | ? Unknown |
-| **Who and what can access it** | ? Sharing settings unknown |
-| **Still to find out** | Which drives hold contacts? Any public links? |
-
 ### Mailboxes (dpo@, sales, support)
 
 | | |
@@ -687,23 +627,6 @@ Closed for now (2026-12-21): ad platforms hold company-level lists only, no name
 | **Region** | ? Unknown |
 | **Who and what can access it** | ? Unknown |
 | **Still to find out** | Is dpo@facets.cloud a Workspace mailbox with API access, or a forwarding rule? |
-
-### Support tickets and customer analysis exports
-
-| | |
-| --- | --- |
-| **System and owner** | ? Support tool not identified |
-| **Personal data and fields** | ~ Customer contact names and emails; ticket exports in repos like Customer-Tickets-Analysis |
-| **Whose data** | ~ Customers |
-| **Where the data comes from** | ? Unknown |
-| **Where it goes next** | ? Unknown |
-| **Legal basis or consent** | ? Unknown |
-| **Retention (schedule v3)** | ? Unknown |
-| **How to delete** | ? Redact or remove from active use on request |
-| **Copies: backups, replicas, logs** | ? Exports |
-| **Region** | ? Unknown |
-| **Who and what can access it** | ? Unknown |
-| **Still to find out** | Which support tool? Which repos hold exports? |
 
 ### Erasure Desk database
 
@@ -738,54 +661,3 @@ Closed for now (2026-12-21): ad platforms hold company-level lists only, no name
 | **Region** | ? Unknown |
 | **Who and what can access it** | ? Unknown |
 | **Still to find out** | Audit the repo. |
-
-### tenants-service, tenant-mgmt-service, tenants-ui, billing-dashboard, cp-licenses
-
-| | |
-| --- | --- |
-| **System and owner** | ~ Repo triage: High |
-| **Personal data and fields** | ~ Tenant and customer records, signup and login, billing and licences |
-| **Whose data** | ~ Customers |
-| **Where the data comes from** | ~ Signup |
-| **Where it goes next** | ? Unknown |
-| **Legal basis or consent** | ? Unknown |
-| **Retention (schedule v3)** | ? Billing 8 years; rest unknown |
-| **How to delete** | ? Unknown |
-| **Copies: backups, replicas, logs** | ? Unknown |
-| **Region** | ? Unknown |
-| **Who and what can access it** | ? Unknown |
-| **Still to find out** | Audit; this is where tenant-mgmt's HubSpot calls would be. |
-
-### skoop, crm, prospecting, aicrm-schema
-
-| | |
-| --- | --- |
-| **System and owner** | ~ Repo triage: High |
-| **Personal data and fields** | ~ Prospect contacts, CRM schema for the Sales-CRM agent |
-| **Whose data** | ~ Prospects |
-| **Where the data comes from** | ~ Outrider-related |
-| **Where it goes next** | ? HubSpot |
-| **Legal basis or consent** | ? Unknown |
-| **Retention (schedule v3)** | ? Unknown |
-| **How to delete** | ? Unknown |
-| **Copies: backups, replicas, logs** | ? Unknown |
-| **Region** | ? Unknown |
-| **Who and what can access it** | ? Unknown |
-| **Still to find out** | Audit; pairs with the outrider HubSpot trace. |
-
-### flow-workspace, facets-bot, aiservice, giantwheel, facets-pmo-plugin
-
-| | |
-| --- | --- |
-| **System and owner** | ~ Repo triage: High and Medium |
-| **Personal data and fields** | ~ Org users and activity (Clerk), YouTube chat viewer names, AI prompts, on-call and progress records |
-| **Whose data** | ~ Staff, viewers, users |
-| **Where the data comes from** | ~ Apps |
-| **Where it goes next** | ? Clerk and others |
-| **Legal basis or consent** | ? Unknown |
-| **Retention (schedule v3)** | ? Unknown |
-| **How to delete** | ? Unknown |
-| **Copies: backups, replicas, logs** | ? Unknown |
-| **Region** | ? Unknown |
-| **Who and what can access it** | ? Unknown |
-| **Still to find out** | Audit each; staff data may fall outside DPDP erasure (employment records). |

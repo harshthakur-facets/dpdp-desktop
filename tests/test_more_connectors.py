@@ -44,10 +44,10 @@ def test_data_map_page(client):
 
 def test_data_map_is_complete_and_marked():
     from app import data_map as dm
-    assert len(dm.STORES) >= 35
+    assert len(dm.STORES) >= 30
     names = [s["name"] for s in dm.STORES]
     assert len(names) == len(set(names))
-    for needle in ("HubSpot", "Smartlead", "Apollo", "Exa", "RB2B", "Laptops", "Ad platforms", "Mongo daily snapshots", "Praxis"):
+    for needle in ("HubSpot", "Smartlead", "Apollo", "Exa", "RB2B", "Mailboxes", "Ad platforms", "Mongo daily snapshots", "Praxis"):
         assert any(needle in n for n in names), needle
     keys = [k for k, _ in dm.FIELDS]
     for s in dm.STORES:
@@ -56,6 +56,12 @@ def test_data_map_is_complete_and_marked():
         for c in s["cells"].values():
             assert c["level"] in "viun" and c["segs"] and all(lv in "viun" for lv, _ in c["segs"])
         assert sum(s["counts"].values()) == len(keys) - 1              # the "still to find out" cell is a note, not counted
+
+
+def test_every_store_on_the_map_has_something_verified():
+    from app import data_map as dm
+    # Pure guesses were taken off the map (2026-12-22). Control-plane and saas-cp-go is kept on request: not audited yet.
+    assert [st["name"] for st in dm.STORES if not st["counts"]["v"]] == ["Control-plane and saas-cp-go (product backend)"]
 
 
 def test_data_map_never_holds_secrets_or_personal_values():
@@ -69,7 +75,7 @@ def test_data_map_never_holds_secrets_or_personal_values():
 def test_data_map_page_shows_marks_and_filters(client):
     page = client.get("/data-map").text
     assert "dm-q" in page and "seg-u" in page and "seg-v" in page
-    assert page.count('<details class="store"') >= 35
+    assert page.count('<details class="store"') >= 30
 
 
 def test_parked_stores_are_collapsed_not_deleted(client):
